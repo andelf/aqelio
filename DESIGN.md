@@ -169,7 +169,7 @@ apiKeyEnv = "GROQ_API_KEY"   # bearer token 取自该环境变量;密钥不进�
 ### 5.4 文本回填
 
 - 默认经 Wayland 剪贴板投递。Hyprland 按窗口地址发送应用对应的粘贴键，其他兼容的 Wayland 合成器可走虚拟键盘。剪贴板恢复保留原来的 MIME 格式。
-- fcitx5 直写通过独立插件提供。插件不可用时回退到剪贴板。当前机器的插件加载问题见 [插件说明](fcitx5-addon/)。
+- Fcitx5 直写通过独立插件提供，可在设置中切换为剪贴板粘贴。直写失败时记录投递错误，转写可从历史找回。见[插件说明](fcitx5-addon/)。
 - 读取输入框和确认粘贴属于后续工作。
 
 ### 5.5 后处理管线(顺序)
@@ -211,7 +211,7 @@ aqelio/
 
 - **M0 骨架 ✅**(2026-12-19):`aqelio record/transcribe/devices/models`,cpal+SenseVoice+wl-clipboard 端到端;后迁官方 sherpa-onnx 绑定。
 - **M1 daemon 化 ✅**(2026-12-19):`aqeliod` + NDJSON `control.sock`(status/settings_*/vocab_*/history_*/models_*/devices_list/transcribe_file/session 控制/shortcut_event)、session 状态机(hold/tap-cancel/toggle/cancel)、Hyprland lua bridge 生成与 install/uninstall、systemd user service(含 launchAtLogin 联动)、历史 JSONL(分页/搜索/删除/prune/retry)、词表(拼音同音规则 + 音素提示 + CSV 导入导出)、按键音效、LLM 整理档(可选,失败不丢原文)、`aqelio doctor`、waybar 状态图标(`aqelio tray --watch`)。CLI 全量,daemon 不在时本地兜底。
-- **fcitx5 插件 ⚠(代码/构建 OK,加载暂缓)**:g++(C++20)+ pkg-config 直编无警告;但本机 fcitx5 5.1.24 加载任何用户目录第三方 addon(含 20 行 no-op)都在 `InputMethodManager::load` 段错误(疑似 Arch 打包 + GCC16 的 RTTI 兼容问题,与本 addon 代码无关,详见 `fcitx5-addon/README.md`)。daemon 侧 `fcitx5_commit()→剪贴板回退` 已接好,该通道休眠,不影响使用。
+- **Fcitx5 插件**：使用 `Category=Module` 加载并通过 `InputContext::commitString` 提交听写结果。
 - **M1 真机 ✅(2026-12-19 切换完成)**:Superwhisper disable;aqelio/ glow/ tray 三服务开机自启;Omarchy `defaults/dictation` → aqelio(Alt+Space 轻敲切换、右Alt 按住说话、Ctrl+Alt+Space 原生、Esc 取消);doctor 全绿;edgeGlow 像素差分验证(窗缘 29% 采样点亮度变化);面板窗口实机映射;托盘注册 quickshell。
 - **M2 glow + pill ✅(代码+单测)**:`aqelio-glow` 用 smithay-client-toolkit 0.21 + sctk `SlotPool`(ARGB8888,非 softbuffer——其 Wayland 后端强制 XRGB 会糊黑桌面),27 单测过,浮层渲染/定位/fade 已纯函数化并验证;面板 `aqelio-panel`(eframe/egui 0.38)七页签、7 单测;托盘 `aqelio-tray`(ksni 0.3.9,async-io 无 tokio)SNI,6 单测。均纯 socket 客户端;真机验收 ✅:浮层在录制的同一秒于聚焦窗边缘渲染(像素差分 29% 采样点变化)、面板窗口映射(1181×1300)、托盘 `org.kde.StatusNotifierItem-*` 注册进 quickshell bar。顺带修掉 glow 一个启动竞态(过早读空的 `shm.formats()` 误报不支持 ARGB8888)。
 - **M3 引擎扩展 🚧**:`http` 后端 ✅(OpenAI 兼容 `/audio/transcriptions`,multipart 16-bit wav,fake-endpoint 端到端 + 3 单测);LLM 整理(tone)✅;面板 Engine 页 ✅;⏭ llama GGUF、流式 zipformer 实时预览。

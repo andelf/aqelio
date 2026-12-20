@@ -54,8 +54,8 @@ pub enum PlaybackBehavior {
 }
 
 pub const INJECT_METHODS: &[(&str, &str)] = &[
-    ("clipboard", "Clipboard + paste chord"),
-    ("fcitx5", "fcitx5 direct commit (falls back to clipboard)"),
+    ("clipboard", "Clipboard paste"),
+    ("fcitx5", "Fcitx5 direct input"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

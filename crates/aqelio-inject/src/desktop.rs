@@ -166,13 +166,20 @@ pub fn deliver(
     target: &PasteTarget,
 ) -> Result<String> {
     let _delivery = DELIVERY.lock().unwrap();
+    let inject = &settings.inject;
+    if inject.method == "fcitx5" {
+        if !auto_paste {
+            return Ok("no-insert".into());
+        }
+        if !target.still_focused() {
+            bail!("focused window changed before Fcitx5 delivery");
+        }
+        super::fcitx5_commit(&paths::fcitx5_socket(), text)?;
+        return Ok("fcitx5".into());
+    }
     if !auto_paste || !target.still_focused() {
         super::copy_to_clipboard(text)?;
         return Ok("clipboard".into());
-    }
-    let inject = &settings.inject;
-    if inject.method == "fcitx5" && super::fcitx5_commit(&paths::fcitx5_socket(), text) {
-        return Ok("fcitx5".into());
     }
     let chord = target.chord(inject);
     send_paste(

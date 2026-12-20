@@ -3,7 +3,7 @@ name = "aqelio-inject"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "aqelio text injection (clipboard paste via wtype; fcitx5 later)"
+description = "aqelio text delivery through Fcitx5 or clipboard paste"
 
 [dependencies]
 anyhow = "1"

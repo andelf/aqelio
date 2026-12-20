@@ -42,7 +42,7 @@ aqelio transcribe file.wav --insert # 转写文件,可选粘贴进焦点窗口
 
 听写结果按 Aqelio 的词表和文本规则处理。Hyprland 根据目标应用发送粘贴键，普通编辑器用
 `Ctrl+V`，终端通常用 `Ctrl+Shift+V`，部分应用用 `Shift+Insert`。粘贴后默认恢复原剪贴板的各类格式。
-识别期间如果切换窗口，结果留在剪贴板。可选的 fcitx5 直写仍需验证，见 [插件说明](fcitx5-addon/)。
+使用剪贴板模式时，识别期间切换窗口会将结果留在剪贴板。要绕开剪贴板，在 **Settings → General → Speech and delivery → Input method** 选择 **Fcitx5 direct input**，并按[插件说明](fcitx5-addon/)安装。
 
 在设置窗口的 **Audio → Other audio while recording** 中，可以选择保持播放、降低音量或临时静音。
 也可以运行 `aqelio audio set defaultPlaybackBehavior duck`（`mute` 为临时静音，`keepPlaying` 为保持播放）。
@@ -136,7 +136,7 @@ aqelio settings set engine.profile '"groq"'     # 切档;'"default"' 切回本�
 
 - 本地识别支持 SenseVoice。也可配置 OpenAI 兼容的转写和文本整理接口。
 - Hyprland 下已验证 GTK 编辑器和 foot 的中英文回填、前台窗口描边、托盘设置入口和 Omarchy 录音入口。
-- 后续工作包括本地 GGUF 模型、流式预览、静音分段、fcitx5 直写验收和 Arch 安装包验证。
+- 后续工作包括本地 GGUF 模型、流式预览、静音分段和 Arch 安装包验证。
 
 ## 许可
 

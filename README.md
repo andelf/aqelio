@@ -77,7 +77,7 @@ aqelio status                          # Check the daemon, microphone, and model
 aqelio doctor
 ~~~
 
-Most editors receive Ctrl+V. Terminals usually receive Ctrl+Shift+V, and apps such as Emacs and Neovide use Shift+Insert. If focus changes during recognition, Aqelio leaves the result on the clipboard. The optional [fcitx5 addon](fcitx5-addon/) is experimental.
+Most editors receive Ctrl+V. Terminals usually receive Ctrl+Shift+V, and apps such as Emacs and Neovide use Shift+Insert. In clipboard mode, if focus changes during recognition, Aqelio leaves the result on the clipboard. Select **Fcitx5 direct input** under **Settings → General → Speech and delivery → Input method** to submit through the [Fcitx5 addon](fcitx5-addon/) without using the clipboard.
 
 ## Tray, overlay, and settings
 

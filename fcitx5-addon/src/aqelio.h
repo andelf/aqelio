@@ -11,9 +11,7 @@ namespace aqelio {
 /// fcitx5 addon that listens on $XDG_RUNTIME_DIR/aqelio/fcitx5.sock.
 /// For each `{"text":"…"}\n` line it commits the text to the currently
 /// focused input context (textCommit) and replies `ok\n`. This gives aqelio
-/// a direct CJK-commit channel that bypasses clipboard+Ctrl+V, mirroring
-/// Superwhisper's fcitx5 integration. The daemon falls back to the clipboard
-/// path when this socket is absent or answers with an error.
+/// a direct text delivery channel independent of the clipboard.
 class AqelioCommit : public fcitx::AddonInstance {
 public:
     explicit AqelioCommit(fcitx::Instance *instance);

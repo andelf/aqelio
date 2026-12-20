@@ -1,10 +1,8 @@
 [Addon]
 Name=Aqelio Commit
-GeneralName=Aqelio Commit
 Comment=Commit dictated text into the focused input context on request
-Category=Extra
+Category=Module
 Version=@AQELIO_VERSION@
 Type=SharedLibrary
 Library=libaqelio-fcitx5
-Dependencies=
-Enabled=true
+OnDemand=False

@@ -5,11 +5,7 @@
 #   ./scripts/build-fcitx5-addon.sh          # build and install to ~/.local/share
 #   ./scripts/build-fcitx5-addon.sh -n       # build only (no install)
 #
-# Loading the addon needs one fcitx5 restart (brief input interruption):
-#   env FCITX_ADDON_DIRS="$HOME/.local/share/fcitx5/addon:/usr/lib/fcitx5" fcitx5 -r -d
-# Make FCITX_ADDON_DIRS persistent (e.g. ~/.config/environment.d/) if you want
-# it to survive reboots. Then enable the channel:
-#   aqelio settings set inject.method '"fcitx5"'
+# See fcitx5-addon/README.md for service configuration and selecting direct input.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 out="$here/target/fcitx5-addon"
@@ -36,5 +32,4 @@ sed 's/@AQELIO_VERSION@/0.1.0/' "$here/fcitx5-addon/aqelio-fcitx5.conf.in" \
     > "$dest/aqelio-fcitx5.conf"
 echo "installed to $dest/"
 echo
-echo "load it with (momentary input restart!):"
-echo "  env FCITX_ADDON_DIRS=\"$dest:/usr/lib/fcitx5\" fcitx5 -r -d"
+echo "See fcitx5-addon/README.md for loading the addon into your Fcitx5 service."

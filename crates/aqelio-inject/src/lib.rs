@@ -52,28 +52,27 @@ pub fn copy_to_clipboard(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Ask a listening fcitx5-side commit helper (our `aqelio-fcitx5` addon) to
-/// textCommit `text` into the focused input context, bypassing clipboard and
-/// keystrokes. Returns true only on an explicit `ok` ack; false ⇒ caller
-/// falls back to the clipboard path. Protocol: line `{"text":"…"}\n`,
-/// reply line starting `ok`.
-pub fn fcitx5_commit(socket: &std::path::Path, text: &str) -> bool {
+/// Commit text through the Fcitx5 addon in the current input context.
+pub fn fcitx5_commit(socket: &std::path::Path, text: &str) -> Result<()> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
-    let Ok(mut stream) = UnixStream::connect(socket) else {
-        return false;
-    };
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let mut msg = serde_json::json!({ "text": text }).to_string().into_bytes();
+
+    let mut msg = serde_json::to_vec(&serde_json::json!({ "text": text }))?;
     msg.push(b'\n');
-    if stream.write_all(&msg).and_then(|_| stream.flush()).is_err() {
-        return false;
+    if msg.len() > 64 * 1024 {
+        bail!("text exceeds the Fcitx5 addon's 64 KiB request limit");
     }
-    let mut buf = [0u8; 8];
-    match stream.read(&mut buf) {
-        Ok(n) => n > 0 && buf[..n].starts_with(b"ok"),
-        Err(_) => false,
+    let mut stream = UnixStream::connect(socket).context("connect to the Aqelio Fcitx5 addon")?;
+    let timeout = Some(Duration::from_millis(500));
+    stream.set_write_timeout(timeout)?;
+    stream.set_read_timeout(timeout)?;
+    stream.write_all(&msg).context("send text to Fcitx5")?;
+    let mut reply = String::new();
+    stream.take(256).read_to_string(&mut reply).context("read Fcitx5 reply")?;
+    match reply.trim_end() {
+        "ok" => Ok(()),
+        other if other.starts_with("err ") => bail!("Fcitx5: {}", &other[4..]),
+        _ => bail!("invalid reply from the Aqelio Fcitx5 addon"),
     }
 }
 

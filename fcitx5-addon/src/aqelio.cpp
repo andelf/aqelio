@@ -2,12 +2,13 @@
 
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
-#include <fcitx/inputpanel.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/eventloopinterface.h>
 #include <fcitx-utils/log.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <string>
 
@@ -137,23 +138,10 @@ bool extractText(const std::string &line, std::string &out) {
 }
 
 bool commitTo(fcitx::Instance *instance, const std::string &text) {
-    auto &icm = instance->inputContextManager();
-    fcitx::InputContext *ic = icm.lastFocusedInputContext();
-    if (!ic) {
-        // fall back to any focused context
-        icm.foreachFocused([&](fcitx::InputContext *c) {
-            if (!ic && c) {
-                ic = c;
-            }
-            return true;
-        });
-    }
-    if (!ic) {
+    auto *ic = instance->inputContextManager().lastFocusedInputContext();
+    if (!ic || !ic->hasFocus()) {
         return false;
     }
-    ic->inputPanel().reset();
-    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
-    ic->updatePreedit();
     ic->commitString(text);
     return true;
 }
@@ -170,6 +158,10 @@ AqelioCommit::~AqelioCommit() {
 
 void AqelioCommit::openSocket() {
     const std::string path = socketPath();
+    if (path.size() >= sizeof(sockaddr_un::sun_path)) {
+        FCITX_ERROR() << "aqelio-fcitx5: socket path is too long";
+        return;
+    }
     const std::string dir = path.substr(0, path.rfind('/'));
     ::mkdir(dir.c_str(), 0700);
 
@@ -191,7 +183,7 @@ void AqelioCommit::openSocket() {
         ::unlink(path.c_str());
     }
 
-    listenFd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    listenFd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (listenFd_ < 0) {
         FCITX_ERROR() << "aqelio-fcitx5: socket(): " << std::strerror(errno);
         return;
@@ -229,51 +221,50 @@ void AqelioCommit::closeSocket() {
     if (listenFd_ >= 0) {
         ::close(listenFd_);
         listenFd_ = -1;
+        ::unlink(socketPath().c_str());
     }
-    const std::string path = socketPath();
-    ::unlink(path.c_str());
 }
 
 void AqelioCommit::onClient() {
-    // Drain at most a few clients per wakeup.
-    for (int i = 0; i < 4; ++i) {
-        int client = ::accept4(listenFd_, nullptr, nullptr, SOCK_CLOEXEC);
-        if (client < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                return;
-            }
-            FCITX_ERROR() << "aqelio-fcitx5: accept: " << std::strerror(errno);
+    int client = ::accept4(listenFd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (client < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             return;
         }
-        // Read one line with a hard deadline: this runs on fcitx5's event
-        // loop, so keep the block short (the daemon answers within 200 ms).
-        std::string line;
-        bool ok = false;
-        while (line.size() < 64 * 1024) {
-            pollfd p{client, POLLIN, 0};
-            int pr = ::poll(&p, 1, 200);
-            if (pr <= 0) {
-                break;
-            }
-            char buf[4096];
-            ssize_t n = ::read(client, buf, sizeof(buf));
-            if (n <= 0) {
-                break;
-            }
-            line.append(buf, size_t(n));
-            if (line.find('\n') != std::string::npos) {
-                break;
-            }
-        }
-        std::string text;
-        if (extractText(line, text) && !text.empty()) {
-            ok = commitTo(instance_, text);
-        }
-        const char *reply = ok ? "ok\n" : "err no focused input context\n";
-        // tiny reply; blocking write on a fresh socket is fine
-        ::send(client, reply, std::strlen(reply), MSG_NOSIGNAL);
-        ::close(client);
+        FCITX_ERROR() << "aqelio-fcitx5: accept: " << std::strerror(errno);
+        return;
     }
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(200);
+    constexpr size_t maxRequestBytes = 64 * 1024;
+    std::string line;
+    while (line.size() < maxRequestBytes) {
+        const auto remaining = ceil<milliseconds>(deadline - steady_clock::now()).count();
+        if (remaining <= 0) {
+            break;
+        }
+        pollfd p{client, POLLIN, 0};
+        int pr = ::poll(&p, 1, static_cast<int>(remaining));
+        if (pr <= 0) {
+            break;
+        }
+        char buf[4096];
+        ssize_t n = ::read(client, buf, std::min(sizeof(buf), maxRequestBytes - line.size()));
+        if (n <= 0) {
+            break;
+        }
+        line.append(buf, size_t(n));
+        if (line.find('\n') != std::string::npos) {
+            break;
+        }
+    }
+    std::string text;
+    const char *reply = "err invalid request\n";
+    if (!line.empty() && line.back() == '\n' && extractText(line, text) && !text.empty()) {
+        reply = commitTo(instance_, text) ? "ok\n" : "err no focused input context\n";
+    }
+    ::send(client, reply, std::strlen(reply), MSG_NOSIGNAL);
+    ::close(client);
 }
 
 } // namespace aqelio

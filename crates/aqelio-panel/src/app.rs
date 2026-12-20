@@ -498,7 +498,8 @@ impl PanelApp {
         let options = self.options.clone();
         Self::section(ui, "Speech and delivery", |ui| {
             self.combo_ui(ui, "general.language", "Language", &options_items(&options, "languages"));
-            self.check_ui(ui, "general.autoPaste", "Paste automatically");
+            self.check_ui(ui, "general.autoPaste", "Insert automatically");
+            self.combo_ui(ui, "inject.method", "Input method", &options_items(&options, "injectMethods"));
             self.combo_ui(ui, "general.tone", "Cleanup tone", &options_items(&options, "tones"));
         });
         Self::section(ui, "Recording feedback", |ui| {
