@@ -6,8 +6,9 @@
 
 /// Width of the flat bright band hugging the window border, in px.
 pub const BAND_PX: f32 = 3.0;
-/// Maximum halo radius in pixels.
+/// Maximum radius of the narrow glow at the window edge.
 pub const FALLOFF_PX: f32 = 15.0;
+const MAX_INNER_HALO_PX: f32 = 64.0;
 pub const FADE_S: f32 = 0.15;
 const BREATH_PERIOD_S: f32 = 3.2;
 
@@ -202,6 +203,17 @@ pub struct GlowFrame {
     pub gain: f32,
 }
 
+impl GlowFrame {
+    fn inner_halo_radius(&self) -> f32 {
+        if self.transcribing {
+            return 0.0;
+        }
+        // Cap the spread on small windows so a clear center remains.
+        let short_side = (self.rect.r - self.rect.l).min(self.rect.b - self.rect.t);
+        (MAX_INNER_HALO_PX * self.voice_level).min(0.24 * short_side)
+    }
+}
+
 /// The ARGB8888 pixel (0xAARRGGBB) for canvas position `(x, y)`, or 0 when
 /// outside the band.
 pub fn glow_pixel(x: u32, y: u32, g: &GlowFrame) -> u32 {
@@ -209,7 +221,8 @@ pub fn glow_pixel(x: u32, y: u32, g: &GlowFrame) -> u32 {
     let py = y as f32 + 0.5;
     let (d, side) = signed_dist(px, py, &g.rect);
     let ad = d.abs();
-    if ad >= FALLOFF_PX {
+    let inner_radius = if d < 0.0 { g.inner_halo_radius() } else { 0.0 };
+    if ad >= FALLOFF_PX.max(inner_radius) {
         return 0;
     }
     let (intensity, spread, hue, saturation) = if g.transcribing {
@@ -222,7 +235,16 @@ pub fn glow_pixel(x: u32, y: u32, g: &GlowFrame) -> u32 {
         let intensity = 0.18 + 0.46 * voice + (0.16 + 0.20 * voice) * crest;
         (intensity, 0.48 + 0.40 * voice + 0.12 * crest, 174.0 + 101.0 * wave, 0.88 - 0.32 * voice * crest)
     };
-    let alpha = (band_profile(ad / spread) * intensity * g.gain * 255.0).round() as u32;
+    let edge = band_profile(ad / spread);
+    let halo = if ad < inner_radius {
+        let t = ad / inner_radius;
+        let remaining = 1.0 - t;
+        0.48 * g.voice_level * remaining * remaining * (1.0 + 2.0 * t)
+    } else {
+        0.0
+    };
+    let profile = edge + (1.0 - edge) * halo;
+    let alpha = (profile * intensity * g.gain * 255.0).round() as u32;
     if alpha == 0 {
         return 0;
     }
@@ -245,6 +267,7 @@ pub fn paint_glow(canvas: &mut [u8], w: u32, h: u32, g: &GlowFrame) {
     debug_assert_eq!(canvas.len(), (w as usize) * (h as usize) * 4);
     canvas.fill(0);
     let pad = FALLOFF_PX.ceil() as i64;
+    let inner = pad.max(g.inner_halo_radius().ceil() as i64);
     let rl = g.rect.l.floor() as i64;
     let rt = g.rect.t.floor() as i64;
     let rr = g.rect.r.ceil() as i64;
@@ -264,10 +287,10 @@ pub fn paint_glow(canvas: &mut [u8], w: u32, h: u32, g: &GlowFrame) {
         }
     };
     // Top and bottom strips span the corners; left/right strips skip them.
-    strip(rl - pad, rr + pad, rt - pad, rt + pad);
-    strip(rl - pad, rr + pad, rb - pad, rb + pad);
-    strip(rl - pad, rl + pad, rt + pad, rb - pad);
-    strip(rr - pad, rr + pad, rt + pad, rb - pad);
+    strip(rl - pad, rr + pad, rt - pad, rt + inner);
+    strip(rl - pad, rr + pad, rb - inner, rb + pad);
+    strip(rl - pad, rl + inner, rt + inner, rb - inner);
+    strip(rr - inner, rr + pad, rt + inner, rb - inner);
 }
 
 // ---------------------------------------------------------------------------
@@ -498,7 +521,7 @@ mod tests {
         let rect = g.rect;
         let a0 = glow_pixel(((rect.l + rect.r) / 2.0) as u32, rect.t as u32, &g) >> 24;
         let mut prev = a0;
-        for d in 1..=FALLOFF_PX as u32 {
+        for d in 1..=MAX_INNER_HALO_PX as u32 {
             let a = glow_pixel(((rect.l + rect.r) / 2.0) as u32, (rect.t + d as f32) as u32, &g) >> 24;
             assert!(a <= prev, "alpha not decreasing at inward distance {d}: {a} > {prev}");
             prev = a;
@@ -548,6 +571,27 @@ mod tests {
         assert!(speech_level > 0.5);
         advance_recording(0.0, &mut level, 0.001, 0.033);
         assert!(level < speech_level && level > 0.8 * speech_level);
+    }
+
+    #[test]
+    fn loud_speech_paints_a_deeper_halo_inside_the_window() {
+        let (w, h) = (850, 560);
+        let mut canvas = vec![0; (w * h * 4) as usize];
+        let mut g = sample_frame();
+        let alpha = |canvas: &[u8], x, y| canvas[((y * w + x) * 4 + 3) as usize];
+
+        paint_glow(&mut canvas, w, h, &g);
+        let quieter = alpha(&canvas, 400, 120);
+        g.voice_level = 1.0;
+        paint_glow(&mut canvas, w, h, &g);
+        assert!(alpha(&canvas, 400, 120) > quieter + 15);
+        assert!(alpha(&canvas, 700, 250) > 15);
+        assert_eq!(alpha(&canvas, 400, 40), 0);
+        assert_eq!(alpha(&canvas, 400, 280), 0);
+
+        g.transcribing = true;
+        paint_glow(&mut canvas, w, h, &g);
+        assert_eq!(alpha(&canvas, 400, 120), 0);
     }
 
     #[test]
