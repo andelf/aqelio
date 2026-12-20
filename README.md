@@ -1,123 +1,91 @@
 # Aqelio
 
-[中文](README.md) · [English](README.en.md) · [CI](https://github.com/andelf/aqelio/actions/workflows/ci.yml)
+[English](README.md) · [中文](README.zh-CN.md) · [CI](https://github.com/andelf/aqelio/actions/workflows/ci.yml)
 
-**适配 Omarchy 的中文语音输入法。** Aqelio 是面向 Linux Wayland 和 Hyprland 的桌面听写工具，支持中文离线语音识别和中英文混合输入。
+**Chinese voice typing for Omarchy.** Aqelio is a desktop dictation app for Linux Wayland and Hyprland. It recognizes Chinese offline and supports dictation that mixes Chinese and English.
 
-Aqelio 是由 [Picc](https://github.com/andelf/picc) 孵化的项目。
+Aqelio is a project incubated by [Picc](https://github.com/andelf/picc).
 
-- 使用 PipeWire 录音，支持按住说话、切换录音和取消。
-- 在前台窗口描边。录音时边框随声音流动，识别时切换为琥珀色呼吸效果。
-- 自动选择适合当前应用的粘贴键，保留原剪贴板的各类格式。
-- 提供跟随 Omarchy 配色的设置窗口，以及托盘菜单、听写历史和自定义词表。
+- Record through PipeWire using push-to-talk, a recording toggle, or the CLI.
+- See a flowing outline around the focused window while recording and an amber pulse during recognition.
+- Paste using the focused app’s shortcut and restore the original clipboard formats afterward.
+- Manage vocabulary, formatting, and history in a settings window that follows the Omarchy palette.
 
-## 构建
+## Build and start
 
-需要 Rust、ALSA 和 PipeWire 开发库，以及供 PipeWire 绑定使用的 libclang。Hyprland 快捷键模块还需要 Lua 5.5 或 5.4 开发文件和 pkg-config。
-
-```sh
-cargo build --release --workspace --locked
-install -Dm755 -t "$HOME/.local/bin" target/release/{aqelio,aqeliod,aqelio-glow,aqelio-panel,aqelio-tray}
-```
-
-首次识别会自动下载 SenseVoice(zh/en/ja/ko/yue,int8,约 230 MB)到
-`~/.local/share/aqelio/models/`,或手动 `aqelio models download`。
-
-## 启动
-
-```sh
-aqelio serve                        # 前台(调试)
-# 或作为 systemd 用户服务:
-aqelio service enable               # 写 ~/.config/systemd/user/aqelio.service 并 enable --now
-```
-
-## 用
-
-```sh
-aqelio status                       # phase / 麦克风 / 模型 / 上一次听写
-aqelio record                       # 开始;再按一次(或 aqelio stop)结束并落字
-aqelio start / stop / cancel        # 显式会话控制
-aqelio transcribe file.wav --insert # 转写文件,可选粘贴进焦点窗口
-```
-
-听写结果按 Aqelio 的词表和文本规则处理。Hyprland 根据目标应用发送粘贴键，普通编辑器用
-`Ctrl+V`，终端通常用 `Ctrl+Shift+V`，部分应用用 `Shift+Insert`。粘贴后默认恢复原剪贴板的各类格式。
-识别期间如果切换窗口，结果留在剪贴板。可选的 fcitx5 直写仍需验证，见 [插件说明](fcitx5-addon/)。
-
-在设置窗口的 **Audio → Other audio while recording** 中，可以选择保持播放、降低音量或临时静音。
-也可以运行 `aqelio audio set defaultPlaybackBehavior duck`（`mute` 为临时静音，`keepPlaying` 为保持播放）。
-淡入淡出只调整其他应用的播放流，停止或取消录音时会恢复音量。需要 `pactl` 和 PipeWire-Pulse 或 PulseAudio。
-
-## 快捷键（Hyprland / Omarchy）
-
-当 Omarchy 已将 Aqelio 设为默认听写服务时，Alt+Space 切换录音，右 Alt 按住说话。设置页会单独显示这些生效的 Omarchy 快捷键。
-
-```sh
-aqelio shortcuts set toggle F8                  # 开始 / 停止
-aqelio shortcuts set hold F10                    # 按住说话
-aqelio shortcuts set cancel F11                  # 取消
-aqelio hyprland install                          # 生成 ~/.config/hypr/aqelio.lua 并挂到 hyprland.lua
-hyprctl reload
-```
-
-从旧版 Hyprland 快捷键桥接升级时，请安装新版 `aqelio` 和 `aqeliod` 后退出 Hyprland。
-在 TTY 或 SSH 中运行 `aqelio hyprland install`，更新两份快捷键配置后再登录。
-如果 `aqeliod` 独立于图形会话运行，也需要重启它来启用新版 socket。
-
-以上是可用于并行测试的示例。先用 `superwhisper shortcuts show` 和 `hyprctl binds` 检查实际占用。
-快捷键设为 `none` 可关闭。按住说话在物理按键松开时提交，轻敲（300 ms 内）取消。
-
-## 配置 / 词表 / 历史
-
-```sh
-aqelio settings show                       # 打印整份 TOML
-aqelio settings set general.language '"en"'
-aqelio general set tone '"formal"'  # 值都是 JSON
-aqelio vocab add "WirePlumber" "韦尔普兰伯" # 词表:让识别认识专名 + 纠正同音误识
-aqelio vocab preview "整段文本"             # 看后处理结果
-aqelio history list
-```
-
-## 托盘、浮层与设置
-
-在系统托盘点击 Aqelio 图标会打开菜单。通过 **Settings** 打开设置，或点击 **Start/Stop recording** 控制录音。设置窗口会跟随 Omarchy 的明暗模式和配色。
+Install Rust, the ALSA and PipeWire development libraries, libclang for the PipeWire bindings, and the Lua 5.5 or 5.4 development files and pkg-config for the Hyprland shortcut module. Build the binaries and install them in a directory on your PATH.
 
 ~~~sh
-aqelio tray-icon           # 注册 StatusNotifierItem 托盘图标
-aqelio settings-window    # 直接打开设置窗口
-aqelio glow               # 录音时前台窗口边框流动，识别时琥珀色呼吸
+cargo build --release --workspace --locked
+install -Dm755 -t "$HOME/.local/bin" target/release/{aqelio,aqeliod,aqelio-glow,aqelio-panel,aqelio-tray}
+aqelio service enable
 ~~~
 
-Waybar 自定义模块可用 `aqelio tray --watch` 输出状态 JSON。
+Aqelio downloads the default SenseVoice model on first use into ~/.local/share/aqelio/models/. Run aqelio models download to fetch it in advance.
 
-## 诊断
+## Dictate
 
-```sh
-aqelio doctor             # 检查 wayland/hyprland、wl-copy、socket、麦克风、模型、快捷键
-```
+In **Audio → Other audio while recording**, choose to keep playing, lower the volume, or temporarily mute other apps.
+You can also run `aqelio audio set defaultPlaybackBehavior duck`, with `mute` and `keepPlaying` as alternatives.
+Other playback streams fade back when you stop or cancel recording. This requires `pactl` and PipeWire-Pulse or PulseAudio.
 
-## 换引擎(OpenAI 兼容端点)
+If Omarchy uses Aqelio as its dictation backend, **Alt+Space** toggles recording and **Right Alt** is push-to-talk. Aqelio shows these active bindings separately in **Shortcuts**.
 
-`~/.config/aqelio/config.toml` 里加一个 profile,密钥走环境变量:
+For independent shortcuts in a Hyprland Lua setup, choose unused keys. The following bindings are examples for testing alongside another dictation app.
 
-```toml
+~~~sh
+aqelio shortcuts set toggle F8
+aqelio shortcuts set hold F10
+aqelio shortcuts set cancel F11
+aqelio hyprland install
+hyprctl reload
+~~~
+
+To upgrade from the old Hyprland shortcut bridge, install both new binaries and
+sign out of Hyprland. Run `aqelio hyprland install` from a TTY or SSH to
+regenerate both shortcut files before signing in again. If you run `aqeliod`
+outside the graphical session, restart it to activate the new socket.
+
+~~~sh
+aqelio record                          # Toggle dictation
+aqelio cancel                          # Discard the current recording
+aqelio transcribe recording.wav --insert
+aqelio status                          # Check the daemon, microphone, and model
+aqelio doctor
+~~~
+
+Most editors receive Ctrl+V. Terminals usually receive Ctrl+Shift+V, and apps such as Emacs and Neovide use Shift+Insert. If focus changes during recognition, Aqelio leaves the result on the clipboard. The optional [fcitx5 addon](fcitx5-addon/) is experimental.
+
+## Tray, overlay, and settings
+
+~~~sh
+aqelio tray-icon           # Register the system tray icon
+aqelio settings-window     # Open the settings window directly
+aqelio glow                # Show the recording and recognition overlay
+~~~
+
+Click the tray icon to open the menu. **Settings** opens the panel, and **Start/Stop recording** controls dictation. A custom Waybar module can use aqelio tray --watch to stream status JSON.
+
+Use **Formatting** to control punctuation and spacing between Chinese, Latin text, and numbers. **Vocabulary** supports custom words and replacements. **History** shows previous dictations.
+
+## Recognition engines
+
+Aqelio uses SenseVoice locally and supports OpenAI-compatible audio transcription endpoints. Add a profile to ~/.config/aqelio/config.toml and keep the API key in an environment variable.
+
+~~~toml
 [engine.profiles.groq]
 engine = "http"
 model = "whisper-large-v3"
 baseUrl = "https://api.groq.com/openai/v1"
 apiKeyEnv = "GROQ_API_KEY"
-```
+~~~
 
-```sh
-aqelio settings set engine.profile '"groq"'     # 切档;'"default"' 切回本地 SenseVoice
-```
+~~~sh
+aqelio settings set engine.profile '"groq"'
+~~~
 
-## 当前范围
+Local GGUF models, real-time previews, silence segmentation, and Arch package validation are future work. See the [design notes](DESIGN.md) for more context.
 
-- 本地识别支持 SenseVoice。也可配置 OpenAI 兼容的转写和文本整理接口。
-- Hyprland 下已验证 GTK 编辑器和 foot 的中英文回填、前台窗口描边、托盘设置入口和 Omarchy 录音入口。
-- 后续工作包括本地 GGUF 模型、流式预览、静音分段、fcitx5 直写验收和 Arch 安装包验证。
+## License
 
-## 许可
-
-MIT 或 Apache 2.0。部分听写和文本规则来自 [Picc](https://github.com/andelf/picc)。详见 [MIT](LICENSE-MIT) 和 [Apache 2.0](LICENSE-APACHE)。
+MIT or Apache 2.0. Some dictation and text-processing code comes from [Picc](https://github.com/andelf/picc). See [MIT](LICENSE-MIT) and [Apache 2.0](LICENSE-APACHE).

@@ -47,6 +47,7 @@ package_aqelio() {
     install -Dm644 packaging/aqelio.service \
         "$pkgdir/usr/lib/systemd/user/aqelio.service"
     install -Dm644 README.md "$pkgdir/usr/share/doc/aqelio/README.md"
+install -Dm644 README.zh-CN.md "$pkgdir/usr/share/doc/aqelio/README.zh-CN.md"
     install -Dm644 DESIGN.md "$pkgdir/usr/share/doc/aqelio/DESIGN.md"
 }
 
