@@ -1,8 +1,10 @@
 # Aqelio
 
-[中文](README.md) · [English](README.en.md)
+[中文](README.md) · [English](README.en.md) · [CI](https://github.com/andelf/aqelio/actions/workflows/ci.yml)
 
 **适配 Omarchy 的中文语音输入法。** Aqelio 是面向 Linux Wayland 和 Hyprland 的桌面听写工具，支持中文离线语音识别和中英文混合输入。
+
+Aqelio 是由 [Picc](https://github.com/andelf/picc) 孵化的项目。
 
 - 使用 PipeWire 录音，支持按住说话、切换录音和取消。
 - 在前台窗口描边。录音时边框随声音流动，识别时切换为琥珀色呼吸效果。

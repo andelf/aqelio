@@ -1,8 +1,10 @@
 # Aqelio
 
-[中文](README.md) · [English](README.en.md)
+[中文](README.md) · [English](README.en.md) · [CI](https://github.com/andelf/aqelio/actions/workflows/ci.yml)
 
 **Chinese voice typing for Omarchy.** Aqelio is a desktop dictation app for Linux Wayland and Hyprland. It recognizes Chinese offline and supports dictation that mixes Chinese and English.
+
+Aqelio is a project incubated by [Picc](https://github.com/andelf/picc).
 
 - Record through PipeWire using push-to-talk, a recording toggle, or the CLI.
 - See a flowing outline around the focused window while recording and an amber pulse during recognition.

@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libasound2-dev libclang-dev libpipewire-0.3-dev libspa-0.2-dev             libssl-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Build the workspace
+        run: cargo +stable build --locked --workspace
+
+      - name: Run workspace tests
+        run: cargo +stable test --locked --workspace
