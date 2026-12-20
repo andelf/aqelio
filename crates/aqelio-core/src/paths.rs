@@ -14,19 +14,25 @@ pub fn data_dir() -> PathBuf {
 pub fn runtime_dir() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(r) if !r.is_empty() => PathBuf::from(r).join("aqelio"),
-        _ => {
-            // No libc dep: $UID when present, else a single-user fallback.
-            let uid = std::env::var("UID")
-                .ok()
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(1000);
-            PathBuf::from(format!("/tmp/aqelio-runtime-{uid}"))
-        }
+        _ => fallback_runtime_dir(),
     }
+}
+
+pub fn fallback_runtime_dir() -> PathBuf {
+    // Keep the existing fallback for CLI and desktop sessions without XDG_RUNTIME_DIR.
+    let uid = std::env::var("UID")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(1000);
+    PathBuf::from(format!("/tmp/aqelio-runtime-{uid}"))
 }
 
 pub fn control_socket() -> PathBuf {
     runtime_dir().join("control.sock")
+}
+
+pub fn shortcut_socket() -> PathBuf {
+    runtime_dir().join("shortcuts.sock")
 }
 
 /// fcitx5 addon connects *us* → actually the addon listens? No: the addon

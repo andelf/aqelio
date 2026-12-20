@@ -301,6 +301,7 @@ dependencies = [
  "clap",
  "dirs",
  "serde_json",
+ "tempfile",
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
@@ -350,6 +351,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]

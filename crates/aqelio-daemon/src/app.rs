@@ -2,6 +2,7 @@
 //! gestures, capture/ASR/injection pipeline, history and the command
 //! dispatcher for the NDJSON control protocol.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -21,6 +22,7 @@ use aqelio_homophone::{embedded_common_rules, embedded_lexicon, Lexicon, Replace
 
 use crate::asr::{AsrHandle, AsrSpec};
 use crate::history::{now_ms, Entry, Store};
+use crate::playback::Playback;
 use crate::sounds::{self, Cue};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,15 +50,38 @@ struct Hotkeys {
     hold: Option<(u64, Instant)>,
 }
 
+struct PipelineJob {
+    recording: aqelio_capture::Recording,
+    insert_override: Option<bool>,
+    replace_ts: Option<u64>,
+    target: PasteTarget,
+}
+
+struct Session {
+    recording_since: Option<Instant>,
+    processing: (Phase, Instant),
+    pending: VecDeque<PipelineJob>,
+}
+
+impl Session {
+    fn status(&self) -> (Phase, Instant) {
+        self.recording_since.map_or(self.processing, |since| (Phase::Recording, since))
+    }
+
+    fn set_processing(&mut self, phase: Phase) {
+        self.processing = (phase, Instant::now());
+    }
+}
+
 pub struct App {
     pub settings: Mutex<Settings>,
     pub settings_path: PathBuf,
-    pub phase: Mutex<Phase>,
-    pub phase_since: Mutex<Instant>,
+    session: Mutex<Session>,
     pub last: Mutex<Option<Entry>>,
     pub last_error: Mutex<Option<String>>,
     pub started: Instant,
     hotkeys: Mutex<Hotkeys>,
+    playback: Playback,
     /// None = no microphone could be opened; retried on use / on audio_select.
     pub recorder: Mutex<Option<Recorder>>,
     pub asr: AsrHandle,
@@ -91,12 +116,16 @@ impl App {
             vocab_rules: Mutex::new(Arc::new(embedded_common_rules())),
             settings: Mutex::new(settings),
             settings_path,
-            phase: Mutex::new(Phase::Idle),
-            phase_since: Mutex::new(Instant::now()),
+            session: Mutex::new(Session {
+                recording_since: None,
+                processing: (Phase::Idle, Instant::now()),
+                pending: VecDeque::new(),
+            }),
             last: Mutex::new(None),
             last_error: Mutex::new(None),
             started: Instant::now(),
             hotkeys: Mutex::new(Hotkeys::default()),
+            playback: Playback::spawn(),
             recorder: Mutex::new(recorder),
             asr: AsrHandle::spawn(),
             history: Mutex::new(Store::open(paths::history_file())),
@@ -114,14 +143,8 @@ impl App {
         Ok(app)
     }
 
-    fn set_phase(&self, p: Phase) {
-        let mut phase = self.phase.lock().unwrap();
-        *phase = p;
-        *self.phase_since.lock().unwrap() = Instant::now();
-    }
-
     fn phase(&self) -> Phase {
-        *self.phase.lock().unwrap()
+        self.session.lock().unwrap().status().0
     }
 
     // ---------------- session control ----------------
@@ -132,26 +155,26 @@ impl App {
     }
 
     fn begin_recording(&self, via: &str) -> Result<Instant> {
-        let (g, device) = {
+        let (g, audio) = {
             let settings = self.settings.lock().unwrap();
-            (settings.general.clone(), settings.audio.input_device.clone())
+            (settings.general.clone(), settings.audio.clone())
         };
-        let mut phase = self.phase.lock().unwrap();
-        if *phase != Phase::Idle {
-            bail!("busy ({}), cannot start recording", phase.as_str());
+        let mut session = self.session.lock().unwrap();
+        if session.recording_since.is_some() {
+            bail!("already recording");
         }
         {
             let mut recorder = self.recorder.lock().unwrap();
             if recorder.as_ref().is_none_or(|rec| rec.fault().is_some()) {
                 recorder.take();
-                *recorder = Some(Recorder::open(device_opt(&device)).context("open microphone")?);
+                *recorder = Some(Recorder::open(device_opt(&audio.input_device)).context("open microphone")?);
             }
             recorder.as_ref().unwrap().begin();
         }
-        *phase = Phase::Recording;
         let started = Instant::now();
-        *self.phase_since.lock().unwrap() = started;
+        session.recording_since = Some(started);
         *self.last_error.lock().unwrap() = None;
+        self.playback.set(audio.default_playback_behavior);
         if g.enable_sound_effects {
             sounds::play(Cue::Start, &g.sound_effect_theme, g.sound_effect_volume);
         }
@@ -165,17 +188,17 @@ impl App {
 
     fn finish_recording(self: &Arc<Self>, via: &str, owner: Option<Instant>, discard: bool) -> Result<Value> {
         let keep_warm = self.settings.lock().unwrap().audio.keep_microphone_ready;
+        let mut session = self.session.lock().unwrap();
         let recording = {
-            let mut phase = self.phase.lock().unwrap();
-            if *phase != Phase::Recording {
-                bail!("not recording (phase {})", phase.as_str());
-            }
-            let mut since = self.phase_since.lock().unwrap();
-            if owner.is_some_and(|started| started != *since) {
+            let Some(since) = session.recording_since else {
+                bail!("not recording (phase {})", session.status().0.as_str());
+            };
+            if owner.is_some_and(|started| started != since) {
                 bail!("the hold no longer owns the recording");
             }
+            self.playback.set(aqelio_core::config::PlaybackBehavior::KeepPlaying);
             let short_hold = owner.is_some() && since.elapsed() < Duration::from_millis(HotkeyPolicy::default().tap_ms);
-            *since = Instant::now();
+            session.recording_since = None;
             let mut recorder = self.recorder.lock().unwrap();
             let rec = recorder.as_ref().expect("recorder present while recording");
             if discard || short_hold {
@@ -183,9 +206,8 @@ impl App {
                 if !keep_warm || rec.fault().is_some() {
                     recorder.take();
                 }
-                *phase = Phase::Idle;
                 tracing::info!("recording cancelled ({via})");
-                return Ok(json!({"phase": "idle", "cancelled": true}));
+                return Ok(json!({"phase": session.status().0.as_str(), "cancelled": true}));
             }
             let recording = rec.end();
             let fault = rec.fault();
@@ -193,21 +215,20 @@ impl App {
                 recorder.take();
             }
             if let Some(error) = fault {
-                *phase = Phase::Idle;
                 *self.last_error.lock().unwrap() = Some(format!("capture stopped: {error}"));
                 return Err(error).context("capture stopped before recording finished");
             }
-            *phase = Phase::Transcribing;
             recording
         };
+        let samples = recording.samples.len();
         let target = PasteTarget::capture();
+        self.enqueue(&mut session, PipelineJob { recording, insert_override: None, replace_ts: None, target });
+        drop(session);
         let g = self.settings.lock().unwrap().general.clone();
         if g.enable_sound_effects {
             sounds::play(Cue::Stop, &g.sound_effect_theme, g.sound_effect_volume);
         }
-        tracing::info!("recording stopped ({via}), {} samples captured", recording.samples.len());
-        let app = self.clone();
-        std::thread::spawn(move || app.run_pipeline(recording, None, None, target));
+        tracing::info!("recording stopped ({via}), {samples} samples captured");
         Ok(json!({"phase": "transcribing"}))
     }
 
@@ -220,28 +241,47 @@ impl App {
         let target = if insert { PasteTarget::capture() } else { PasteTarget::default() };
         let rec = aqelio_core::wav::load_wav(&path)
             .map(|(samples, rate)| aqelio_capture::Recording { samples, sample_rate: rate })?;
-        self.begin_transcribing()?;
-        let app = self.clone();
-        std::thread::spawn(move || app.run_pipeline(rec, Some(insert), None, target));
+        self.enqueue_file(PipelineJob { recording: rec, insert_override: Some(insert), replace_ts: None, target })?;
         Ok(json!({"phase": "transcribing", "file": path.display().to_string()}))
     }
 
-    fn begin_transcribing(&self) -> Result<()> {
-        let mut phase = self.phase.lock().unwrap();
-        if *phase != Phase::Idle {
+    fn enqueue_file(self: &Arc<Self>, job: PipelineJob) -> Result<()> {
+        let mut session = self.session.lock().unwrap();
+        let (phase, _) = session.status();
+        if phase != Phase::Idle {
             bail!("busy ({})", phase.as_str());
         }
-        *phase = Phase::Transcribing;
-        *self.phase_since.lock().unwrap() = Instant::now();
         *self.last_error.lock().unwrap() = None;
+        self.enqueue(&mut session, job);
         Ok(())
+    }
+
+    fn enqueue(self: &Arc<Self>, session: &mut Session, job: PipelineJob) {
+        session.pending.push_back(job);
+        if session.processing.0 == Phase::Idle {
+            session.set_processing(Phase::Transcribing);
+            let app = self.clone();
+            std::thread::spawn(move || loop {
+                let job = {
+                    let mut session = app.session.lock().unwrap();
+                    let Some(job) = session.pending.pop_front() else {
+                        session.set_processing(Phase::Idle);
+                        break;
+                    };
+                    session.set_processing(Phase::Transcribing);
+                    job
+                };
+                app.run_pipeline(job);
+            });
+        }
     }
 
     /// Replace the live recorder after an audio setting changes.
     pub fn rebind_recorder(&self) -> Result<String> {
         let audio = self.settings.lock().unwrap().audio.clone();
-        let phase = self.phase.lock().unwrap();
-        if *phase != Phase::Idle {
+        let session = self.session.lock().unwrap();
+        let (phase, _) = session.status();
+        if phase != Phase::Idle {
             bail!("cannot switch microphone while {}", phase.as_str());
         }
         let mut guard = self.recorder.lock().unwrap();
@@ -265,7 +305,7 @@ impl App {
                 keys.hold = None;
                 self.cancel_recording("hotkey").map(|_| ())
             }
-            ("hold", "down") if self.phase() == Phase::Idle => self.begin_recording("hold").map(|started| {
+            ("hold", "down") if self.phase() != Phase::Recording => self.begin_recording("hold").map(|started| {
                 keys.hold = Some((source, started));
             }),
             ("hold", "interrupt") if keys.hold.is_some_and(|(owner, started)| {
@@ -290,13 +330,8 @@ impl App {
     /// `insert_override`: None = normal dictation (follows general.autoPaste);
     /// Some(true) = transcribe-file and insert; Some(false) = retry (no
     /// delivery; `replace_ts`, when given, removes the superseded entry first).
-    fn run_pipeline(
-        self: &Arc<Self>,
-        rec: aqelio_capture::Recording,
-        insert_override: Option<bool>,
-        replace_ts: Option<u64>,
-        target: PasteTarget,
-    ) {
+    fn run_pipeline(self: &Arc<Self>, job: PipelineJob) {
+        let PipelineJob { recording: rec, insert_override, replace_ts, target } = job;
         let settings = self.settings.lock().unwrap().clone();
         let t0 = Instant::now();
         // (text, engine, model-label)
@@ -344,7 +379,6 @@ impl App {
                     };
                     let _ = self.history.lock().unwrap().append(entry);
                 }
-                self.set_phase(Phase::Idle);
                 return;
             }
         };
@@ -427,24 +461,20 @@ impl App {
                 Some(insert) => insert,
                 None => settings.general.auto_paste,
             };
-            self.set_phase(Phase::Delivering);
-            let app = self.clone();
-            std::thread::spawn(move || {
-                let delivery = match deliver(&settings, &text, auto_paste, &target) {
-                    Ok(how) => {
-                        tracing::info!("delivered via {how}");
-                        how
-                    }
-                    Err(e) => {
-                        let msg = format!("inject failed: {e:#}");
-                        tracing::error!("{msg}");
-                        *app.last_error.lock().unwrap() = Some(msg);
-                        "failed".into()
-                    }
-                };
-                finalize(&app, entry, delivery);
-                app.set_phase(Phase::Idle);
-            });
+            self.session.lock().unwrap().set_processing(Phase::Delivering);
+            let delivery = match deliver(&settings, &text, auto_paste, &target) {
+                Ok(how) => {
+                    tracing::info!("delivered via {how}");
+                    how
+                }
+                Err(e) => {
+                    let msg = format!("inject failed: {e:#}");
+                    tracing::error!("{msg}");
+                    *self.last_error.lock().unwrap() = Some(msg);
+                    "failed".into()
+                }
+            };
+            finalize(self, entry, delivery);
         } else {
             let delivery = if replace_ts.is_some() {
                 "retry".into()
@@ -456,7 +486,6 @@ impl App {
                 String::new()
             };
             finalize(self, entry, delivery);
-            self.set_phase(Phase::Idle);
         }
     }
 
@@ -878,27 +907,20 @@ impl App {
             .clone()
             .filter(|p| std::path::Path::new(p).is_file())
             .ok_or_else(|| anyhow::anyhow!("entry {ts} has no kept audio (turn on history.saveAudio to allow retries)"))?;
-        self.begin_transcribing()?;
-        let app = self.clone();
-        std::thread::spawn(move || {
-            let fresh = aqelio_core::wav::load_wav(std::path::Path::new(&audio))
-                .map(|(samples, rate)| aqelio_capture::Recording { samples, sample_rate: rate });
-            match fresh {
-                Ok(rec) => app.run_pipeline(rec, Some(false), Some(ts), PasteTarget::default()),
-                Err(e) => {
-                    *app.last_error.lock().unwrap() = Some(format!("{e:#}"));
-                    app.set_phase(Phase::Idle);
-                }
-            }
-        });
+        let (samples, sample_rate) = aqelio_core::wav::load_wav(std::path::Path::new(&audio))?;
+        self.enqueue_file(PipelineJob {
+            recording: aqelio_capture::Recording { samples, sample_rate },
+            insert_override: Some(false),
+            replace_ts: Some(ts),
+            target: PasteTarget::default(),
+        })?;
         Ok(json!({"retrying": ts}))
     }
 
     // ---------------- status shapes ----------------
 
     pub fn status_json(&self) -> Value {
-        let phase = self.phase();
-        let since = *self.phase_since.lock().unwrap();
+        let (phase, since) = self.session.lock().unwrap().status();
         let settings = self.settings.lock().unwrap();
         let rec = self.recorder.lock().unwrap();
         let last = self.last.lock().unwrap().clone();

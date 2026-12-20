@@ -19,14 +19,10 @@ pub fn transcribe(
         bail!("engine profile needs baseUrl + model for engine=http");
     }
     // serialize the utterance to a 16-bit wav (what these endpoints expect)
-    let tmp = std::env::temp_dir().join(format!(
-        "aqelio-http-{}-{}.wav",
-        std::process::id(),
-        chronoish_nanos()
-    ));
-    wav::save_wav(&tmp, samples_16k, 16_000)?;
-    let bytes = std::fs::read(&tmp).context("read temp wav")?;
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = tempfile::NamedTempFile::new().context("create temp wav")?;
+    wav::save_wav(tmp.path(), samples_16k, 16_000)?;
+    let bytes = std::fs::read(tmp.path()).context("read temp wav")?;
+    drop(tmp);
 
     let url = format!(
         "{}/audio/transcriptions",
@@ -67,13 +63,6 @@ pub fn transcribe(
         .and_then(Value::as_str)
         .with_context(|| format!("no 'text' field in response: {body}"))?;
     Ok(text.to_string())
-}
-
-fn chronoish_nanos() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

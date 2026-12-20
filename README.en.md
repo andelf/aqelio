@@ -13,7 +13,7 @@ Aqelio is a project incubated by [Picc](https://github.com/andelf/picc).
 
 ## Build and start
 
-Install Rust, the ALSA and PipeWire development libraries, and libclang for the PipeWire bindings. Build the binaries and install them in a directory on your PATH.
+Install Rust, the ALSA and PipeWire development libraries, libclang for the PipeWire bindings, and the Lua 5.5 or 5.4 development files and pkg-config for the Hyprland shortcut module. Build the binaries and install them in a directory on your PATH.
 
 ~~~sh
 cargo build --release --workspace --locked
@@ -24,6 +24,10 @@ aqelio service enable
 Aqelio downloads the default SenseVoice model on first use into ~/.local/share/aqelio/models/. Run aqelio models download to fetch it in advance.
 
 ## Dictate
+
+In **Audio → Other audio while recording**, choose to keep playing, lower the volume, or temporarily mute other apps.
+You can also run `aqelio audio set defaultPlaybackBehavior duck`, with `mute` and `keepPlaying` as alternatives.
+Other playback streams fade back when you stop or cancel recording. This requires `pactl` and PipeWire-Pulse or PulseAudio.
 
 If Omarchy uses Aqelio as its dictation backend, **Alt+Space** toggles recording and **Right Alt** is push-to-talk. Aqelio shows these active bindings separately in **Shortcuts**.
 
@@ -36,6 +40,11 @@ aqelio shortcuts set cancel F11
 aqelio hyprland install
 hyprctl reload
 ~~~
+
+To upgrade from the old Hyprland shortcut bridge, install both new binaries and
+sign out of Hyprland. Run `aqelio hyprland install` from a TTY or SSH to
+regenerate both shortcut files before signing in again. If you run `aqeliod`
+outside the graphical session, restart it to activate the new socket.
 
 ~~~sh
 aqelio record                          # Toggle dictation

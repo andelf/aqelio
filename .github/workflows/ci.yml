@@ -21,7 +21,9 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             libasound2-dev libclang-dev libpipewire-0.3-dev libspa-0.2-dev             libssl-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libssl-dev libudev-dev libwayland-dev \
+            libxkbcommon-dev liblua5.4-dev lua5.4 pkg-config
 
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal

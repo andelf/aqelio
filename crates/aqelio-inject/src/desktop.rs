@@ -23,8 +23,8 @@ impl PasteTarget {
         if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
             return Self::default();
         }
-        let window = Command::new("hyprctl")
-            .args(["-j", "activewindow"])
+        let window = Command::new("timeout")
+            .args(["--kill-after=0.1s", "0.4s", "hyprctl", "-j", "activewindow"])
             .output()
             .ok()
             .filter(|out| out.status.success())

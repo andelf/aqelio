@@ -8,6 +8,7 @@ mod asr;
 mod history;
 mod httpengine;
 mod llm;
+mod playback;
 mod server;
 mod sounds;
 

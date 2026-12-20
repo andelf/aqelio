@@ -44,6 +44,15 @@ pub const SOUND_THEMES: &[(&str, &str)] = &[
     ("off", "Off"),
 ];
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackBehavior {
+    #[default]
+    KeepPlaying,
+    Duck,
+    Mute,
+}
+
 pub const INJECT_METHODS: &[(&str, &str)] = &[
     ("clipboard", "Clipboard + paste chord"),
     ("fcitx5", "fcitx5 direct commit (falls back to clipboard)"),
@@ -91,11 +100,16 @@ pub struct Audio {
     pub input_device: String,
     /// Keep the mic stream warm so the first syllable is not clipped.
     pub keep_microphone_ready: bool,
+    pub default_playback_behavior: PlaybackBehavior,
 }
 
 impl Default for Audio {
     fn default() -> Self {
-        Self { input_device: String::new(), keep_microphone_ready: true }
+        Self {
+            input_device: String::new(),
+            keep_microphone_ready: true,
+            default_playback_behavior: PlaybackBehavior::KeepPlaying,
+        }
     }
 }
 
@@ -454,6 +468,11 @@ pub fn options_json() -> serde_json::Value {
         "tones": list(TONES),
         "indicatorStyles": list(INDICATOR_STYLES),
         "soundThemes": list(SOUND_THEMES),
+        "playbackBehaviors": list(&[
+            ("keepPlaying", "Keep playing"),
+            ("duck", "Lower volume"),
+            ("mute", "Mute while recording"),
+        ]),
         "injectMethods": list(INJECT_METHODS),
         "engines": list(&[
             ("sherpa", "sherpa-onnx local (SenseVoice)"),

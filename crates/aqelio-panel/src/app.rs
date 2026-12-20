@@ -562,6 +562,8 @@ impl PanelApp {
         }
         ui.add_space(8.0);
         self.check_ui(ui, "audio.keepMicrophoneReady", "Keep microphone ready (avoid clipped first syllable)");
+        let options = self.options.clone();
+        self.combo_ui(ui, "audio.defaultPlaybackBehavior", "Other audio while recording", &options_items(&options, "playbackBehaviors"));
         if ui.button("Refresh device list").clicked() {
             self.send(request_json("devices_list", &[]), "devices");
         }

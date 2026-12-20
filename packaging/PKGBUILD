@@ -8,7 +8,7 @@ pkgdesc="Open-model dictation for the Linux desktop (Wayland/Hyprland), Superwhi
 arch=(x86_64)
 url="https://github.com/andelf/aqelio"
 license=(MIT Apache-2.0)
-makedepends=(rust cargo cmake extra-cmake-modules fcitx5 clang pipewire)
+makedepends=(rust cargo cmake extra-cmake-modules fcitx5 clang pipewire lua pkgconf)
 # release:
 source=("git+https://github.com/andelf/aqelio.git#tag=v$pkgver")
 # local dev build (repo not pushed yet):
@@ -34,6 +34,7 @@ package_aqelio() {
     depends=(glibc gcc-libs openssl libwayland-client alsa-lib pipewire wireplumber)
     optdepends=(
         'wl-clipboard: clipboard copy/paste for injection'
+        'libpulse: lower or mute other playback streams during recording'
         'hyprland: lua hotkey bridge integration'
         'fcitx5: direct CJK commit via aqelio-fcitx5 addon'
     )

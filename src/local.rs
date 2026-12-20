@@ -182,12 +182,27 @@ fn hypr_chord(chord: &str) -> Result<(String, bool)> {
 }
 
 pub fn hypr_lua_body(toggle: &str, hold: &str, cancel: &str) -> Result<String> {
-    let exe = std::env::current_exe().context("locate aqelio executable")?;
-    let exe = exe.to_str().context("Aqelio executable path is not UTF-8")?;
-    let escaped = exe.replace(char::from(39), "'\''");
-    let cmd = serde_json::to_string(&format!("exec '{escaped}' bridge"))?;
-    let mut out = format!("local command = {cmd}
-{}", include_str!("shortcuts.lua"));
+    fn lua_path(path: &Path) -> String {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut literal = String::from("\"");
+        for &byte in path.as_os_str().as_bytes() {
+            if (b' '..=b'~').contains(&byte) && !matches!(byte, b'"' | b'\\') {
+                literal.push(char::from(byte));
+            } else {
+                write!(literal, "\\{byte:03}").unwrap();
+            }
+        }
+        literal.push('"');
+        literal
+    }
+
+    let module = lua_path(&paths::config_dir().join("aqelio-shortcuts-v1.so"));
+    let fallback = lua_path(&paths::fallback_runtime_dir());
+    let mut out = format!(
+        "local socket_module_path = {module}\nlocal fallback_runtime_dir = {fallback}\n{}",
+        include_str!("shortcuts.lua")
+    );
     let mut seen = Vec::<String>::new();
     for (id, chord) in [("toggle", toggle), ("hold", hold), ("cancel", cancel)] {
         let (chord, solo) = hypr_chord(chord)?;
@@ -227,11 +242,17 @@ pub fn hypr_write(toggle: &str, hold: &str, cancel: &str, install: bool) -> Resu
     // when aqelio is the selected dictation default; ship that copy too so
     // both integration paths exist.
     let omarchy_lua = dirs::config_dir().map(|c| c.join("aqelio").join("shortcuts.lua"));
+    let socket_module = paths::config_dir().join("aqelio-shortcuts-v1.so");
     if install {
         let body = hypr_lua_body(toggle, hold, cancel)?;
+        std::fs::create_dir_all(paths::config_dir())?;
+        // Replace the file atomically: a running compositor may still have the
+        // previous inode mapped and must never see that inode truncated.
+        let mut pending = tempfile::NamedTempFile::new_in(paths::config_dir())?;
+        pending.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/aqelio-shortcuts.so")))?;
+        pending.persist(&socket_module)?;
         std::fs::write(&lua_path, &body).with_context(|| format!("write {}", lua_path.display()))?;
         if let Some(om) = &omarchy_lua {
-            std::fs::create_dir_all(om.parent().unwrap()).ok();
             std::fs::write(om, &body)?;
         }
         lines.push(String::new());
@@ -246,6 +267,9 @@ pub fn hypr_write(toggle: &str, hold: &str, cancel: &str, install: bool) -> Resu
             if om.is_file() {
                 std::fs::remove_file(om).ok();
             }
+        }
+        if socket_module.is_file() {
+            std::fs::remove_file(socket_module)?;
         }
     }
     let mut out = lines.join("\n");
@@ -305,9 +329,10 @@ mod tests {
     use super::hypr_lua_body;
 
     #[test]
-    fn lua_has_binds_and_bridge() {
+    fn lua_has_binds_and_nonblocking_socket() {
         let lua = hypr_lua_body("CTRL+ALT+space", "ALT_R", "Escape").unwrap();
-        assert!(lua.contains("bridge"));
+        assert!(lua.contains("luaopen_aqelio_shortcuts"));
+        assert!(!lua.contains("io.popen"));
         assert!(lua.contains("shortcut_event"));
         assert!(lua.contains(r#"bind("toggle", "ALT+CTRL+space", false)"#));
         assert!(lua.contains(r#"bind("hold", "Alt_R", true)"#));
