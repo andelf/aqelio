@@ -1,0 +1,26 @@
+[package]
+name = "aqelio-glow"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "aqelio recording overlay: edgeGlow / pill layer-shell indicator (Superwhisper edgeGlow clone)"
+
+[[bin]]
+name = "aqelio-glow"
+path = "src/main.rs"
+
+[dependencies]
+aqelio-core = { path = "../aqelio-core" }
+anyhow = "1"
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# NOTE: `sctk` on crates.io is `smithay-client-toolkit`; calloop and
+# wayland-client come in through its re-exports (reexports module) so we
+# do not (and must not) depend on them directly.
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+# NOTE: softbuffer is deliberately NOT used: its Wayland backend hard-codes
+# wl_shm::Format::Xrgb8888 (see softbuffer-0.4.x src/backends/wayland/buffer.rs),
+# i.e. no alpha channel — a fullscreen overlay drawn through it would be
+# opaque and hide the desktop. We use smithay_client_toolkit::shm::slot::SlotPool
+# with Argb8888 instead (the approach in sctk's own simple_layer example).

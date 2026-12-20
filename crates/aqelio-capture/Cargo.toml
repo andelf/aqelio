@@ -1,0 +1,11 @@
+[package]
+name = "aqelio-capture"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "aqelio microphone capture (cpal / PipeWire)"
+
+[dependencies]
+aqelio-core = { path = "../aqelio-core" }
+anyhow = "1"
+cpal = { version = "0.18", features = ["pipewire"] }

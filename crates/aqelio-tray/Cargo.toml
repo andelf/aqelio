@@ -1,0 +1,21 @@
+[package]
+name = "aqelio-tray"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "aqelio tray icon (StatusNotifierItem for waybar/KDE-style trays on Hyprland)"
+
+[[bin]]
+name = "aqelio-tray"
+path = "src/main.rs"
+
+[dependencies]
+aqelio-core = { path = "../aqelio-core" }
+anyhow = "1"
+# ksni's "blocking" feature only selects the synchronous TrayMethods API
+# (spawn()/Handle::update()); it does NOT provide an executor. ksni's compat
+# layer requires exactly one of its two runtime features, and "tokio" is a
+# default feature, so pull in the small smol-style "async-io" stack instead
+# and turn tokio off — the daemon-side ecosystem here stays pure-std threads.
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+serde_json = "1"

@@ -1,0 +1,25 @@
+[package]
+name = "aqelio-daemon"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "aqelio dictation daemon (aqeliod): hotkeys, capture, ASR, injection, history over control.sock"
+
+[[bin]]
+name = "aqeliod"
+path = "src/main.rs"
+
+[dependencies]
+aqelio-core = { path = "../aqelio-core" }
+aqelio-capture = { path = "../aqelio-capture" }
+aqelio-asr = { path = "../aqelio-asr" }
+aqelio-inject = { path = "../aqelio-inject" }
+aqelio-homophone = { path = "../aqelio-homophone" }
+anyhow = "1"
+cpal = "0.18"
+# same reason as aqelio-core: rustls default → aws-lc-sys breaks gcc16 here
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "multipart", "native-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1,0 +1,13 @@
+[package]
+name = "aqelio-asr"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "aqelio ASR engines: pluggable backends (sherpa-onnx first)"
+
+[dependencies]
+anyhow = "1"
+# Official k2-fsa bindings (replaced the deprecated thewh1teagle/sherpa-rs).
+# default = static: build script downloads a prebuilt static archive from the
+# matching sherpa-onnx GitHub release (no CMake compile).
+sherpa-onnx = "2.0"

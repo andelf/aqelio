@@ -1,0 +1,20 @@
+[package]
+name = "aqelio-panel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "aqelio settings window (eframe client of the aqeliod control socket)"
+
+[[bin]]
+name = "aqelio-panel"
+path = "src/main.rs"
+
+[dependencies]
+aqelio-core = { path = "../aqelio-core" }
+anyhow = "1"
+# eframe re-exports the matching egui; winit handles Wayland + X11 fallback,
+# so no wayland-specific deps are needed here.
+eframe = "0.38"
+serde_json = "1"
+dirs = "6"
+toml = "0.8"

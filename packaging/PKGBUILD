@@ -1,0 +1,56 @@
+# Maintainer: mono <mono@localhost>
+# Split package: aqelio (CLI+daemon+UI clients) and aqelio-fcitx5 (addon).
+pkgbase=aqelio
+pkgname=(aqelio aqelio-fcitx5)
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Open-model dictation for the Linux desktop (Wayland/Hyprland), Superwhisper replacement"
+arch=(x86_64)
+url="https://github.com/andelf/aqelio"
+license=(MIT Apache-2.0)
+makedepends=(rust cargo cmake extra-cmake-modules fcitx5 clang pipewire)
+# release:
+source=("git+https://github.com/andelf/aqelio.git#tag=v$pkgver")
+# local dev build (repo not pushed yet):
+# source=("git+file:///home/mono/Work/aqelio")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/aqelio"
+    export CARGO_HOME="$srcdir/.cargo"
+    cargo build --release --workspace
+    cmake -B "$srcdir/addon-build" -S "$srcdir/aqelio/fcitx5-addon" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "$srcdir/addon-build"
+}
+
+check() {
+    cd "$srcdir/aqelio"
+    cargo test --release --workspace
+}
+
+package_aqelio() {
+    pkgdesc="aqelio dictation: CLI, daemon (aqeliod), overlay, tray and settings panel"
+    depends=(glibc gcc-libs openssl libwayland-client alsa-lib pipewire wireplumber)
+    optdepends=(
+        'wl-clipboard: clipboard copy/paste for injection'
+        'hyprland: lua hotkey bridge integration'
+        'fcitx5: direct CJK commit via aqelio-fcitx5 addon'
+    )
+    cd "$srcdir/aqelio"
+    install -Dm755 target/release/aqelio "$pkgdir/usr/bin/aqelio"
+    install -Dm755 target/release/aqeliod "$pkgdir/usr/bin/aqeliod"
+    for b in aqelio-glow aqelio-panel aqelio-tray; do
+        [ -f "target/release/$b" ] && install -Dm755 "target/release/$b" "$pkgdir/usr/bin/$b"
+    done
+    install -Dm644 packaging/aqelio.service \
+        "$pkgdir/usr/lib/systemd/user/aqelio.service"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/aqelio/README.md"
+    install -Dm644 DESIGN.md "$pkgdir/usr/share/doc/aqelio/DESIGN.md"
+}
+
+package_aqelio-fcitx5() {
+    pkgdesc="aqelio fcitx5 addon: commit dictated text directly into the focused input context"
+    depends=(aqelio fcitx5)
+    DESTDIR="$pkgdir" cmake --install "$srcdir/addon-build"
+}
