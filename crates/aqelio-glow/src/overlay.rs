@@ -23,7 +23,8 @@ use tracing::{debug, info, warn};
 use crate::daemon::{Daemon, Phase, Snapshot, Style};
 use crate::hypr::Hypr;
 use crate::render::{
-    fade_gain, local_rect, paint_glow, paint_pill, rect_center_in_monitor, GlowFrame, RectF,
+    advance_recording, fade_gain, local_rect, paint_glow, paint_pill, rect_center_in_monitor,
+    GlowFrame, RectF,
 };
 
 /// The WM config sets no_anim rules for namespaces matching ^aqelio-.
@@ -54,7 +55,6 @@ struct Surf {
 #[derive(Clone, Copy)]
 struct RenderCtx {
     snap: Snapshot,
-    anim_t: f32,
     fade_start: Option<Instant>,
     active: bool,
 }
@@ -73,10 +73,9 @@ pub struct Overlay {
     snap: Snapshot,
     last_phase: Phase,
 
-    /// Animation clock (sweep + hue); advances only while recording.
-    anim_t: f32,
-    anim_last: Instant,
-    started: Instant,
+    flow_phase: f32,
+    voice_level: f32,
+    last_tick: Instant,
     /// Frozen snapshot used for fade-out frames.
     frozen: Snapshot,
     fade_start: Option<Instant>,
@@ -114,9 +113,9 @@ impl Overlay {
             hypr: Hypr::new(),
             snap: Snapshot::hidden(),
             last_phase: Phase::Idle,
-            anim_t: 0.0,
-            anim_last: now,
-            started: now,
+            flow_phase: 0.0,
+            voice_level: 0.0,
+            last_tick: now,
             frozen: Snapshot::hidden(),
             fade_start: None,
             ctx: None,
@@ -148,12 +147,19 @@ impl Overlay {
         let phase_changed = self.snap.phase != self.last_phase;
         self.last_phase = self.snap.phase;
 
-        // Animation clock: runs while recording, frozen while transcribing
-        // (and during the fade-out, which keeps the last live frame).
-        if self.snap.phase == Phase::Recording {
-            self.anim_t += now.duration_since(self.anim_last).as_secs_f32();
+        if active && self.snap.phase == Phase::Recording && self.snap.style == Style::EdgeGlow {
+            if phase_changed || !prev_active {
+                self.flow_phase = 0.0;
+                self.voice_level = 0.0;
+            }
+            self.flow_phase = advance_recording(
+                self.flow_phase,
+                &mut self.voice_level,
+                self.snap.rms,
+                now.duration_since(self.last_tick).as_secs_f32(),
+            );
         }
-        self.anim_last = now;
+        self.last_tick = now;
 
         if active {
             self.fade_start = None;
@@ -178,14 +184,12 @@ impl Overlay {
         self.ctx = if active {
             Some(RenderCtx {
                 snap: self.snap,
-                anim_t: self.anim_t,
                 fade_start: None,
                 active: true,
             })
         } else if self.fade_start.is_some() {
             Some(RenderCtx {
                 snap: self.frozen,
-                anim_t: self.anim_t,
                 fade_start: self.fade_start,
                 active: false,
             })
@@ -273,18 +277,15 @@ impl Overlay {
         };
         let plan_rect = self.surfaces[idx].plan_rect;
         let plan_pill = self.surfaces[idx].plan_pill;
-        let (anim_t, wall_t, snap) = match self.ctx.as_ref() {
-            Some(c) => (c.anim_t, now.duration_since(self.started).as_secs_f32(), c.snap),
-            None => (self.anim_t, 0.0, Snapshot::hidden()),
-        };
+        let snap = self.ctx.as_ref().map_or_else(Snapshot::hidden, |ctx| ctx.snap);
 
         let mut drew = false;
         if let Some((x, y, rw, rh)) = plan_rect {
             let g = GlowFrame {
                 rect: RectF::new(x, y, rw, rh),
-                anim_t,
-                wall_t,
-                rms: snap.rms,
+                flow_phase: self.flow_phase,
+                breath_seconds: snap.seconds as f32,
+                voice_level: self.voice_level,
                 transcribing: snap.phase == Phase::Transcribing,
                 gain,
             };

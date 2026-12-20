@@ -6,18 +6,23 @@
 
 /// Width of the flat bright band hugging the window border, in px.
 pub const BAND_PX: f32 = 3.0;
-/// Distance at which the band has fully faded to transparent, in px.
-pub const FALLOFF_PX: f32 = 9.0;
-/// Period of the highlight sweeping around the perimeter, in seconds.
-pub const SWEEP_PERIOD_S: f32 = 2.5;
-/// Period of the base-hue cycle, in seconds.
-pub const HUE_PERIOD_S: f32 = 18.0;
-/// Width of the sweeping arc as a fraction of the perimeter.
-pub const SWEEP_ARC: f32 = 0.18;
-/// Fade-out duration when returning to idle, in seconds.
+/// Maximum halo radius in pixels.
+pub const FALLOFF_PX: f32 = 15.0;
 pub const FADE_S: f32 = 0.15;
-/// Pulse period during the transcribing phase, in seconds.
-pub const PULSE_PERIOD_S: f32 = 1.5;
+const BREATH_PERIOD_S: f32 = 3.2;
+
+fn voice_level(rms: f32) -> f32 {
+    let db = 20.0 * rms.max(0.001).log10();
+    ((db + 52.0) / 32.0).clamp(0.0, 1.0)
+}
+
+/// A fast attack and softer release keep syllables visible without flicker.
+pub fn advance_recording(phase: f32, level: &mut f32, rms: f32, dt: f32) -> f32 {
+    let target = voice_level(rms);
+    let time_constant = if target > *level { 0.028 } else { 0.17 };
+    *level += (target - *level) * (1.0 - (-dt / time_constant).exp());
+    (phase + dt * (0.32 + 1.05 * *level)).rem_euclid(1.0)
+}
 
 /// Brightness profile of the glow band as a function of the (unsigned)
 /// distance to the window border, in px.
@@ -130,48 +135,27 @@ pub fn signed_dist(px: f32, py: f32, r: &RectF) -> (f32, Side) {
 pub fn perim_pos(px: f32, py: f32, side: Side, r: &RectF) -> f32 {
     let w = r.r - r.l;
     let h = r.b - r.t;
+    let x = (px - r.l).clamp(0.0, w);
+    let y = (py - r.t).clamp(0.0, h);
     let p = match side {
-        Side::Top => px - r.l,
-        Side::Right => w + (py - r.t),
-        Side::Bottom => w + h + (r.r - px),
-        Side::Left => 2.0 * w + h + (r.b - py),
+        Side::Top => x,
+        Side::Right => w + y,
+        Side::Bottom => 2.0 * w + h - x,
+        Side::Left => 2.0 * (w + h) - y,
     };
     p.rem_euclid(w + h + w + h)
 }
 
-/// Position of the sweep head along the perimeter at time `t` (monotonically
-/// increasing, wraps with period [`SWEEP_PERIOD_S`]).
-pub fn sweep_pos(t: f32, perim: f32) -> f32 {
-    (t / SWEEP_PERIOD_S).rem_euclid(1.0) * perim
+/// The gradient wraps around all four edges with two unequal moving crests.
+fn flow_at(position: f32, phase: f32) -> (f32, f32) {
+    let angle = (position - phase) * std::f32::consts::TAU;
+    let wave = 0.5 + 0.5 * angle.cos();
+    let crest = 0.55 * wave + 0.45 * (0.5 + 0.5 * (2.0 * angle + 0.9).cos());
+    (wave, crest)
 }
 
-/// Shortest circular gap between `a` and `b` on a loop of length `span`.
-pub fn circ_gap(a: f32, b: f32, span: f32) -> f32 {
-    let d = (a - b).abs().rem_euclid(span);
-    d.min(span - d)
-}
-
-/// Cosine-window boost (0..1) at perimeter position `pos` for a sweep head
-/// at `s` with arc width `SWEEP_ARC * perim`.
-pub fn sweep_gain(pos: f32, perim: f32, s: f32) -> f32 {
-    let arc = (SWEEP_ARC * perim).max(1.0);
-    let d = circ_gap(pos, s, perim);
-    if d >= arc {
-        0.0
-    } else {
-        0.5 * (1.0 + (std::f32::consts::PI * d / arc).cos())
-    }
-}
-
-/// Slowly cycling base hue (degrees) driven by the animation clock.
-pub fn hue_at(t: f32) -> f32 {
-    (t / HUE_PERIOD_S).rem_euclid(1.0) * 360.0
-}
-
-/// Gentle brightness pulse used during "transcribing" (0.6 ..= 1.0), driven
-/// by the wall clock (the sweep itself is frozen then).
-pub fn pulse_at(t: f32) -> f32 {
-    0.8 + 0.2 * (t * std::f32::consts::TAU / PULSE_PERIOD_S).cos()
+fn breath_at(seconds: f32) -> f32 {
+    0.5 + 0.5 * (seconds * std::f32::consts::TAU / BREATH_PERIOD_S).sin()
 }
 
 /// Fade-out gain: 1.0 at the start of the fade, 0.0 after [`FADE_S`].
@@ -206,12 +190,12 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
 pub struct GlowFrame {
     /// Window rectangle in surface-local coordinates.
     pub rect: RectF,
-    /// Animation clock (frozen during transcribing/fade-out).
-    pub anim_t: f32,
-    /// Wall clock (drives the transcribing pulse only).
-    pub wall_t: f32,
-    /// Voice level, 0..=1.
-    pub rms: f32,
+    /// Position of the recording gradient in turns around the window.
+    pub flow_phase: f32,
+    /// Time since recognition started.
+    pub breath_seconds: f32,
+    /// Smoothed display level, 0..=1.
+    pub voice_level: f32,
     /// True while speech recognition is running.
     pub transcribing: bool,
     /// Global fade gain 0..=1 (1 while active, ramps down on fade-out).
@@ -228,17 +212,17 @@ pub fn glow_pixel(x: u32, y: u32, g: &GlowFrame) -> u32 {
     if ad >= FALLOFF_PX {
         return 0;
     }
-    let base = band_profile(ad);
-    let (intensity, hue, saturation) = if g.transcribing {
-        // A stationary amber outline makes recognition visible without a mic level.
-        (pulse_at(g.wall_t), 39.0, 0.9)
+    let (intensity, spread, hue, saturation) = if g.transcribing {
+        let breath = breath_at(g.breath_seconds);
+        (0.38 + 0.50 * breath, 0.58 + 0.40 * breath, 35.0 + 9.0 * breath, 0.83)
     } else {
-        let per = g.rect.perim();
-        let sweep = sweep_gain(perim_pos(px, py, side, &g.rect), per, sweep_pos(g.anim_t, per));
-        let rms = g.rms.clamp(0.0, 1.0);
-        ((1.0 + 1.6 * sweep) * (0.35 + 0.65 * rms), hue_at(g.anim_t), 0.85 - 0.35 * rms)
+        let position = perim_pos(px, py, side, &g.rect) / g.rect.perim();
+        let (wave, crest) = flow_at(position, g.flow_phase);
+        let voice = g.voice_level;
+        let intensity = 0.18 + 0.46 * voice + (0.16 + 0.20 * voice) * crest;
+        (intensity, 0.48 + 0.40 * voice + 0.12 * crest, 174.0 + 101.0 * wave, 0.88 - 0.32 * voice * crest)
     };
-    let alpha = (base * intensity * g.gain.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u32;
+    let alpha = (band_profile(ad / spread) * intensity * g.gain * 255.0).round() as u32;
     if alpha == 0 {
         return 0;
     }
@@ -482,26 +466,26 @@ mod tests {
     fn sample_frame() -> GlowFrame {
         GlowFrame {
             rect: RectF::new(100, 80, 640, 400),
-            anim_t: 0.0,
-            wall_t: 0.0,
-            rms: 0.5,
+            flow_phase: 0.0,
+            breath_seconds: 0.0,
+            voice_level: 0.5,
             transcribing: false,
             gain: 1.0,
         }
     }
 
     #[test]
-    fn band_profile_at_0_3_9() {
+    fn band_profile_at_core_and_outer_edge() {
         assert!((band_profile(0.0) - 1.0).abs() < 1e-6);
         assert!((band_profile(3.0) - 0.75).abs() < 1e-6);
-        assert!((band_profile(9.0) - 0.0).abs() < 1e-6);
-        assert_eq!(band_profile(9.5), 0.0);
+        assert!((band_profile(FALLOFF_PX) - 0.0).abs() < 1e-6);
+        assert_eq!(band_profile(FALLOFF_PX + 0.5), 0.0);
     }
 
     #[test]
     fn band_profile_monotonic_decreasing() {
         let mut prev = f32::INFINITY;
-        for i in 0..=90 {
+        for i in 0..=150 {
             let v = band_profile(i as f32 / 10.0);
             assert!(v <= prev + 1e-6, "band profile not monotonic at {i}");
             prev = v;
@@ -511,22 +495,15 @@ mod tests {
     #[test]
     fn glow_alpha_follows_band_profile() {
         let g = sample_frame();
-        // On the top border, far from the sweep head and hue effects:
-        // compare alpha of border pixels at increasing distance. The sweep is
-        // at perimeter 0 (top-left corner) at anim_t=0, so sample mid-edge.
         let rect = g.rect;
         let a0 = glow_pixel(((rect.l + rect.r) / 2.0) as u32, rect.t as u32, &g) >> 24;
         let mut prev = a0;
-        for d in 1..=9u32 {
-            // walk *inward* from the top edge; pick anim_t where the sweep is
-            // away from this pixel to keep it comparable: use same x, so gain
-            // constant across d for fixed x (perimeter position depends only
-            // on x for the top side).
+        for d in 1..=FALLOFF_PX as u32 {
             let a = glow_pixel(((rect.l + rect.r) / 2.0) as u32, (rect.t + d as f32) as u32, &g) >> 24;
             assert!(a <= prev, "alpha not decreasing at inward distance {d}: {a} > {prev}");
             prev = a;
         }
-        assert_eq!(prev, 0, "no full falloff by 9px");
+        assert_eq!(prev, 0, "no full falloff at the outer edge");
         assert!(a0 > 0);
     }
 
@@ -538,66 +515,54 @@ mod tests {
     }
 
     #[test]
-    fn sweep_position_monotonic_and_wraps() {
-        let per = 1000.0;
-        let steps = 100;
-        let mut prev = sweep_pos(0.0, per);
-        for i in 1..=steps {
-            let t = i as f32 * (3.0 * SWEEP_PERIOD_S) / steps as f32; // 3 periods
-            let s = sweep_pos(t, per);
-            // monotonic modulo wrap: either it advanced, or wrapped near 0.
-            let advanced = s >= prev || (s < per * 0.5 && prev > per * 0.5);
-            assert!(advanced, "sweep went backwards at t={t}: {prev} -> {s}");
-            assert!((0.0..per).contains(&s));
-            prev = s;
-        }
-        // wraps exactly:
-        let s0 = sweep_pos(0.0, per);
-        let s1 = sweep_pos(SWEEP_PERIOD_S, per);
-        assert!((s0 - s1).abs() < 1e-3);
-    }
-
-    #[test]
-    fn sweep_gain_peak_at_head_and_wraps_around_seam() {
-        let per = 1000.0;
-        let s = 500.0;
-        assert!((sweep_gain(500.0, per, s) - 1.0).abs() < 1e-6);
-        assert!(sweep_gain(500.0 + 0.1 * per, per, s) < sweep_gain(500.0 + 0.05 * per, per, s));
-        assert_eq!(sweep_gain(500.0 + 0.5 * per, per, s), 0.0);
-        // continuity across the 0/perimeter seam:
-        let hi = sweep_gain(999.0, per, 1.0);
-        let lo = sweep_gain(1.0, per, 999.0);
-        assert!(hi > 0.9 && lo > 0.9, "seam discontinuity: {hi} {lo}");
-    }
-
-    #[test]
-    fn rms_scales_brightness() {
+    fn flow_wraps_and_covers_the_whole_border() {
+        let (hue_start, crest_start) = flow_at(0.0, 0.2);
+        let (hue_end, crest_end) = flow_at(1.0, 0.2);
+        assert!((hue_start - hue_end).abs() < 1e-6);
+        assert!((crest_start - crest_end).abs() < 1e-6);
         let mut g = sample_frame();
-        // park the sweep exactly on the sampled pixel so only rms varies
-        let per = g.rect.perim();
-        let px = (g.rect.l + 40.0) as u32;
-        let py = g.rect.t as u32;
-        g.anim_t = (40.0 / per) * SWEEP_PERIOD_S;
-        g.rms = 0.0;
-        let a0 = glow_pixel(px, py, &g) >> 24;
-        g.rms = 1.0;
-        let a1 = glow_pixel(px, py, &g) >> 24;
-        assert!(a1 > a0, "rms must raise brightness: {a0} vs {a1}");
+        g.voice_level = 0.0;
+        for (x, y) in [(160, 80), (740, 120), (600, 480), (100, 400)] {
+            g.flow_phase = 0.0;
+            let initial = glow_pixel(x, y, &g);
+            g.flow_phase = 0.33;
+            assert!(initial >> 24 > 0);
+            assert_ne!(initial, glow_pixel(x, y, &g));
+        }
     }
 
     #[test]
-    fn transcribing_uses_amber_pulse_independent_of_recording_level() {
+    fn speech_brightens_widens_and_accelerates_the_glow() {
+        let mut g = sample_frame();
+        g.voice_level = voice_level(0.001);
+        let quiet_edge = glow_pixel(400, 80, &g) >> 24;
+        let quiet_halo = glow_pixel(400, 88, &g) >> 24;
+        g.voice_level = voice_level(0.04);
+        assert!(glow_pixel(400, 80, &g) >> 24 > quiet_edge * 2);
+        assert!(glow_pixel(400, 88, &g) >> 24 > quiet_halo);
+        let mut level = 0.0;
+        let idle_step = advance_recording(0.0, &mut level, 0.001, 0.033);
+        let speech_step = advance_recording(0.0, &mut level, 0.06, 0.033);
+        let speech_level = level;
+        assert!(speech_step > 2.0 * idle_step);
+        assert!(speech_level > 0.5);
+        advance_recording(0.0, &mut level, 0.001, 0.033);
+        assert!(level < speech_level && level > 0.8 * speech_level);
+    }
+
+    #[test]
+    fn recognition_breathes_in_sync_around_the_window() {
         let mut g = sample_frame();
         g.transcribing = true;
-        let x = (g.rect.l + 10.0) as u32;
-        let y = g.rect.t as u32;
-        g.wall_t = 0.0;
-        let bright = glow_pixel(x, y, &g);
-        g.rms = 1.0;
-        g.anim_t += 1.0;
-        assert_eq!(glow_pixel(x, y, &g), bright);
-        g.wall_t = PULSE_PERIOD_S / 2.0;
-        let dim = glow_pixel(x, y, &g);
+        g.breath_seconds = BREATH_PERIOD_S / 4.0;
+        let bright = glow_pixel(400, 80, &g);
+        g.voice_level = 1.0;
+        g.flow_phase += 0.25;
+        assert_eq!(glow_pixel(400, 80, &g), bright);
+        assert_eq!(glow_pixel(740, 280, &g), bright);
+        g.breath_seconds = BREATH_PERIOD_S * 0.75;
+        let dim = glow_pixel(400, 80, &g);
+        assert_eq!(glow_pixel(740, 280, &g), dim);
         assert!(bright >> 24 > dim >> 24);
         let red = (bright >> 16) & 255;
         let green = (bright >> 8) & 255;
@@ -620,15 +585,6 @@ mod tests {
         assert_eq!(hsv_to_rgb(240.0, 1.0, 1.0), (0, 0, 255));
         assert_eq!(hsv_to_rgb(0.0, 0.0, 1.0), (255, 255, 255));
         assert_eq!(hsv_to_rgb(60.0, 1.0, 1.0), (255, 255, 0));
-    }
-
-    #[test]
-    fn hue_cycles_slowly_and_wraps() {
-        let h0 = hue_at(0.0);
-        let h1 = hue_at(HUE_PERIOD_S / 2.0);
-        assert!((h1 - (h0 + 180.0)).abs() < 1e-3);
-        assert!((hue_at(HUE_PERIOD_S) - h0).abs() < 1e-3);
-        assert!(hue_at(HUE_PERIOD_S / 4.0) > h0);
     }
 
     #[test]
@@ -673,9 +629,9 @@ mod tests {
         let mut canvas = vec![0xFFu8; (w as usize) * (h as usize) * 4];
         let g = GlowFrame {
             rect: RectF::new(50, 50, 100, 60),
-            anim_t: 0.1,
-            wall_t: 0.0,
-            rms: 1.0,
+            flow_phase: 0.1,
+            breath_seconds: 0.0,
+            voice_level: 1.0,
             transcribing: false,
             gain: 1.0,
         };
