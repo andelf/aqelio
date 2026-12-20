@@ -85,6 +85,7 @@ pub struct App {
     /// None = no microphone could be opened; retried on use / on audio_select.
     pub recorder: Mutex<Option<Recorder>>,
     pub asr: AsrHandle,
+    asr_api: crate::asr_api::ApiServer,
     pub history: Mutex<Store>,
     /// connected Hyprland lua bridges (shortcut-bridge clients)
     pub bridges: AtomicI32,
@@ -128,6 +129,7 @@ impl App {
             playback: Playback::spawn(),
             recorder: Mutex::new(recorder),
             asr: AsrHandle::spawn(),
+            asr_api: crate::asr_api::ApiServer::default(),
             history: Mutex::new(Store::open(paths::history_file())),
             bridges: AtomicI32::new(0),
             model_downloading: AtomicBool::new(false),
@@ -145,6 +147,11 @@ impl App {
 
     fn phase(&self) -> Phase {
         self.session.lock().unwrap().status().0
+    }
+
+    pub fn refresh_asr_api(self: &Arc<Self>) {
+        let settings = self.settings.lock().unwrap();
+        self.asr_api.configure(&settings.asr_api, Arc::downgrade(self));
     }
 
     // ---------------- session control ----------------
@@ -670,6 +677,10 @@ impl App {
         };
         self.rebuild_vocab_rules();
         let mut extra = json!({"revision": revision});
+        if path.starts_with("asr_api.") {
+            self.refresh_asr_api();
+            extra["asrApi"] = self.asr_api.status();
+        }
         if restart_audio {
             match self.rebind_recorder() {
                 Ok(name) => extra["device"] = json!(name),
@@ -939,6 +950,7 @@ impl App {
             "lastError": error,
             "history": {"count": history_count},
             "bridge": {"connected": self.bridges.load(Ordering::Relaxed)},
+            "asrApi": self.asr_api.status(),
             "downloadingModel": self.model_downloading.load(Ordering::Relaxed),
             "daemon": {
                 "version": env!("CARGO_PKG_VERSION"),
@@ -960,8 +972,7 @@ impl App {
     }
 
     fn glow_state(&self) -> Value {
-        let phase = self.phase();
-        let since = *self.phase_since.lock().unwrap();
+        let (phase, since) = self.session.lock().unwrap().status();
         let settings = self.settings.lock().unwrap();
         let rms = self.recorder.lock().unwrap().as_ref().map(|r| r.rms()).unwrap_or(0.0);
         json!({

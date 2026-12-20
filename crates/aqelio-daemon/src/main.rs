@@ -5,6 +5,7 @@
 
 mod app;
 mod asr;
+mod asr_api;
 mod history;
 mod httpengine;
 mod llm;
@@ -46,6 +47,7 @@ fn run() -> Result<()> {
     aqelio_core::paths::ensure_dirs()?;
     let settings_path = aqelio_core::config::Settings::default_path();
     let app: Arc<App> = App::new(settings_path)?;
+    app.refresh_asr_api();
     eprintln!(
         "[aqeliod] {} ready (pid {})",
         env!("CARGO_PKG_VERSION"),

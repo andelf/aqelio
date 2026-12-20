@@ -48,6 +48,26 @@ aqelio transcribe file.wav --insert # 转写文件,可选粘贴进焦点窗口
 也可以运行 `aqelio audio set defaultPlaybackBehavior duck`（`mute` 为临时静音，`keepPlaying` 为保持播放）。
 淡入淡出只调整其他应用的播放流，停止或取消录音时会恢复音量。需要 `pactl` 和 PipeWire-Pulse 或 PulseAudio。
 
+### ASR API
+
+在 **Engine → ASR API** 启用，或运行：
+
+~~~sh
+aqelio settings set asr_api.enabled true
+curl --fail-with-body http://127.0.0.1:8765/v1/audio/transcriptions \
+  -F file=@speech.wav -F model=sensevoice-small-int8 -F language=zh
+~~~
+
+OpenAI 客户端的 Base URL 填 `http://127.0.0.1:8765/v1`。接口支持 `GET /v1/models`，
+返回格式为 `json`（默认）或 `text`，语言可选 `auto/zh/en/ja/ko/yue`。
+`whisper-1` 是兼容别名，实际仍由 SenseVoice 识别。支持 WAV、MP3、MPGA、MPEG 音频、MP4、M4A、WebM、FLAC 和 Ogg，
+最大 25 MiB、10 分钟，需要支持 `fd` 输入的 FFmpeg。同一时间处理一个 API 请求，结果只通过 HTTP 返回。
+API 使用当前本地 SenseVoice 配置；如果当前配置使用远程 HTTP 引擎，API 会改用本地模型。
+
+API 默认关闭，开启后默认只监听本机。可以通过 `asr_api.bind` 和 `asr_api.port` 改地址和端口。
+监听非本机地址前，需在守护进程环境里设置 `AQELIO_ASR_API_KEY`；设置后请求需带
+`Authorization: Bearer <key>`。跨不受信任的网络时，请使用 HTTPS 反向代理来传输 API 密钥和音频。
+
 ## 快捷键（Hyprland / Omarchy）
 
 当 Omarchy 已将 Aqelio 设为默认听写服务时，Alt+Space 切换录音，右 Alt 按住说话。设置页会单独显示这些生效的 Omarchy 快捷键。

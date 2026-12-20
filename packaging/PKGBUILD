@@ -35,6 +35,7 @@ package_aqelio() {
     optdepends=(
         'wl-clipboard: clipboard copy/paste for injection'
         'libpulse: lower or mute other playback streams during recording'
+        'ffmpeg: decode incoming audio for the optional ASR API'
         'hyprland: lua hotkey bridge integration'
         'fcitx5: direct CJK commit via aqelio-fcitx5 addon'
     )

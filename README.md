@@ -29,6 +29,29 @@ In **Audio → Other audio while recording**, choose to keep playing, lower the 
 You can also run `aqelio audio set defaultPlaybackBehavior duck`, with `mute` and `keepPlaying` as alternatives.
 Other playback streams fade back when you stop or cancel recording. This requires `pactl` and PipeWire-Pulse or PulseAudio.
 
+### ASR API
+
+Enable **Engine → ASR API** in settings, or run:
+
+~~~sh
+aqelio settings set asr_api.enabled true
+curl --fail-with-body http://127.0.0.1:8765/v1/audio/transcriptions \
+  -F file=@speech.wav -F model=sensevoice-small-int8 -F language=en
+~~~
+
+OpenAI clients can use `http://127.0.0.1:8765/v1` as their base URL. The API supports
+`GET /v1/models`, `response_format=json` (default) or `text`, and `language=auto|zh|en|ja|ko|yue`.
+The `whisper-1` model name is accepted as a compatibility alias and still runs SenseVoice.
+It requires FFmpeg with the `fd` input protocol. Supported uploads are WAV, MP3, MPGA,
+MPEG audio, MP4, M4A, WebM, FLAC and Ogg, up to 25 MiB and 10 minutes per request.
+It processes one HTTP transcription at a time and does not paste results or add them to history.
+It uses the active local SenseVoice profile, or the managed local model if the active profile uses HTTP.
+
+The API is off by default and listens on loopback when enabled. You can adjust `asr_api.bind`
+and `asr_api.port`. A non-loopback address requires `AQELIO_ASR_API_KEY` in the daemon's
+environment. When that variable is set, send `Authorization: Bearer <key>`. Use an HTTPS
+reverse proxy to carry the key and audio over an untrusted network.
+
 If Omarchy uses Aqelio as its dictation backend, **Alt+Space** toggles recording and **Right Alt** is push-to-talk. Aqelio shows these active bindings separately in **Shortcuts**.
 
 For independent shortcuts in a Hyprland Lua setup, choose unused keys. The following bindings are examples for testing alongside another dictation app.

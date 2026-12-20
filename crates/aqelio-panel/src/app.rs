@@ -148,6 +148,8 @@ pub struct PanelApp {
     sc_cancel: Option<String>,
     eng_model_dir: Option<String>,
     eng_lang: Option<String>,
+    api_bind: Option<String>,
+    api_port: Option<String>,
 
     last_check: Instant,
     theme: Palette,
@@ -189,6 +191,8 @@ impl PanelApp {
             sc_cancel: None,
             eng_model_dir: None,
             eng_lang: None,
+            api_bind: None,
+            api_port: None,
             last_check: Instant::now(),
             theme,
             theme_checked: Instant::now(),
@@ -910,6 +914,31 @@ impl PanelApp {
             }
         }
         ui.label(RichText::new("Removing models is CLI-only: aqelio models remove <id> --confirm").color(RED));
+
+        ui.separator();
+        ui.heading("ASR API");
+        self.check_ui(ui, "asr_api.enabled", "Enable OpenAI-compatible transcription API");
+        if let Some(bind) = text_row(ui, &mut self.api_bind, &cfg, "asr_api.bind", "Listen IP", false) {
+            self.set("asr_api.bind", json!(bind));
+        }
+        ui.horizontal(|ui| {
+            ui.label("Port");
+            let mut value = self.api_port.clone().unwrap_or_else(|| client::get_i64(&cfg, "asr_api.port", 8765).to_string());
+            if ui.add(egui::TextEdit::singleline(&mut value).desired_width(80.0)).changed() {
+                self.api_port = Some(value.clone());
+            }
+            let port = value.parse::<u16>().ok().filter(|port| *port > 0);
+            if ui.add_enabled(port.is_some(), egui::Button::new("Save")).clicked() {
+                self.set("asr_api.port", json!(port.unwrap()));
+                self.api_port = None;
+            }
+        });
+        if let Some(error) = status["asrApi"]["error"].as_str() {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        } else if let Some(address) = status["asrApi"]["address"].as_str() {
+            ui.monospace(format!("http://{address}/v1"));
+        }
+        ui.weak("Listening outside localhost requires AQELIO_ASR_API_KEY in the daemon environment.");
     }
 
     fn tab_about(&mut self, ui: &mut Ui, status: &Value) {

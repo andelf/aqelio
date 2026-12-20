@@ -305,6 +305,20 @@ pub struct Cleanup {
     pub system_extra: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AsrApi {
+    pub enabled: bool,
+    pub bind: std::net::IpAddr,
+    pub port: u16,
+}
+
+impl Default for AsrApi {
+    fn default() -> Self {
+        Self { enabled: false, bind: std::net::Ipv4Addr::LOCALHOST.into(), port: 8765 }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -313,6 +327,7 @@ pub struct Settings {
     pub shortcuts: Shortcuts,
     pub inject: Inject,
     pub engine: Engine,
+    pub asr_api: AsrApi,
     pub postprocess: Postprocess,
     pub vocab: Vocab,
     pub history: History,
@@ -351,6 +366,9 @@ impl Settings {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.asr_api.port == 0 {
+            bail!("asr_api.port must be between 1 and 65535");
+        }
         if !LANGUAGES.iter().any(|(v, _)| *v == self.general.language) {
             bail!("general.language must be one of {:?}", LANGUAGES.iter().map(|(v, _)| v).collect::<Vec<_>>());
         }
