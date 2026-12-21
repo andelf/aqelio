@@ -1,5 +1,6 @@
 //! JSONL dictation history (`~/.local/share/aqelio/history.jsonl`).
 
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -73,6 +74,7 @@ impl Store {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
+            .mode(0o600)
             .append(true)
             .open(&self.path)?;
         writeln!(file, "{}", serde_json::to_string(&entry)?)?;
@@ -160,14 +162,15 @@ impl Store {
 
     pub fn rewrite(&self) -> Result<()> {
         use std::io::Write;
-        let tmp = self.path.with_extension("jsonl.tmp");
-        let mut file = std::fs::File::create(&tmp)?;
+        let dir = self.path.parent().filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
         for e in self.entries.iter().rev() {
             // oldest first on disk
             writeln!(file, "{}", serde_json::to_string(e)?)?;
         }
         file.flush()?;
-        std::fs::rename(&tmp, &self.path)?;
+        file.persist(&self.path)?;
         Ok(())
     }
 }

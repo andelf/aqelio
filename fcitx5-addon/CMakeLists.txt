@@ -23,6 +23,8 @@ target_sources(aqelio-fcitx5 PRIVATE
 )
 target_include_directories(aqelio-fcitx5 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+target_link_libraries(aqelio-fcitx5 PRIVATE Fcitx5::Core)
+
 # Addon metadata (name/version/library) — installed where fcitx5 scans for
 # addon descriptions.
 configure_file(aqelio-fcitx5.conf.in "${CMAKE_CURRENT_BINARY_DIR}/aqelio-fcitx5.conf")

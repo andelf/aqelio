@@ -5,6 +5,7 @@
 #include <fcitx-utils/event.h>
 
 #include <memory>
+#include <string>
 
 namespace aqelio {
 
@@ -21,11 +22,17 @@ private:
     void openSocket();
     void closeSocket();
     /// Invoked by the fcitx5 event loop when the listener socket is readable.
-    void onClient();
+    void acceptClient();
+    void readClient();
+    void closeClient();
 
     fcitx::Instance *instance_;
     int listenFd_ = -1;
     std::unique_ptr<fcitx::EventSourceIO> ioSource_;
+    int clientFd_ = -1;
+    std::string clientLine_;
+    std::unique_ptr<fcitx::EventSourceIO> clientSource_;
+    std::unique_ptr<fcitx::EventSourceTime> clientTimer_;
 };
 
 } // namespace aqelio

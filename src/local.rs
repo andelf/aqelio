@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use aqelio_asr::SenseVoice;
 use aqelio_core::config::Settings;
 use aqelio_core::paths;
-use aqelio_core::postprocess::apply_dictation_transforms;
+use aqelio_homophone::{dictation, embedded_lexicon};
 
 fn settings() -> Result<Settings> {
     Settings::load_or_default(&Settings::default_path())
@@ -43,7 +43,7 @@ pub fn transcribe_local(path: &Path, insert: bool) -> Result<()> {
     let s = settings()?;
     let target = if insert { aqelio_inject::PasteTarget::capture() } else { aqelio_inject::PasteTarget::default() };
     let (samples, rate) = aqelio_core::wav::load_wav(path)?;
-    let samples = aqelio_core::resample::resample_linear(&samples, rate, aqelio_capture::TARGET_RATE);
+    let samples = aqelio_core::resample::resample(&samples, rate, aqelio_capture::TARGET_RATE);
     eprintln!(
         "[aqelio] {} ({:.1}s)",
         path.display(),
@@ -59,21 +59,29 @@ pub fn transcribe_local(path: &Path, insert: bool) -> Result<()> {
 
 fn run_in_process(s: &Settings, samples_16k: &[f32]) -> Result<String> {
     let profile = s.active_profile();
-    let model_dir = if profile.model_dir.is_empty() {
-        aqelio_core::models::ensure_sensevoice_model()?
-    } else {
-        PathBuf::from(&profile.model_dir)
-    };
+    if samples_16k.is_empty() {
+        bail!("no audio captured");
+    }
     let t0 = std::time::Instant::now();
-    let mut recognizer = SenseVoice::with_options(
-        &model_dir,
-        &s.asr_language(),
-        profile.use_itn,
-        profile.num_threads,
-    )?;
-    let text = recognizer.transcribe(samples_16k)?;
+    let language = s.asr_language();
+    let text = match profile.engine.as_str() {
+        "http" => aqelio_core::httpengine::transcribe(&profile, samples_16k, &language)?,
+        "sherpa" if profile.model == "sensevoice-small-int8" => {
+            let model_dir = if profile.model_dir.is_empty() {
+                aqelio_core::models::ensure_sensevoice_model()?
+            } else {
+                PathBuf::from(&profile.model_dir)
+            };
+            SenseVoice::with_options(&model_dir, &language, profile.use_itn, profile.num_threads)?
+                .transcribe(samples_16k)?
+        }
+        "sherpa" => bail!("unsupported SenseVoice model '{}'", profile.model),
+        engine => bail!("unsupported engine '{engine}'"),
+    };
     eprintln!("[aqelio] transcribed in {:.0}ms", t0.elapsed().as_millis());
-    Ok(apply_dictation_transforms(text.trim(), s.postprocess.dictation_options()))
+    let lexicon = embedded_lexicon();
+    let rules = dictation::build_rules(&lexicon, &s.vocab.terms);
+    Ok(dictation::postprocess(&lexicon, &rules, s, &text))
 }
 
 pub fn devices_local() -> Result<()> {
@@ -87,7 +95,7 @@ pub fn devices_local() -> Result<()> {
 
 pub fn models_list_local() -> Result<()> {
     let dir = paths::models_dir().join(aqelio_core::models::SENSEVOICE_MODEL_DIR);
-    let installed = dir.join("model.int8.onnx").is_file();
+    let installed = aqelio_core::models::sensevoice_ready(&dir);
     let size = std::fs::metadata(dir.join("model.int8.onnx")).map(|m| m.len()).unwrap_or(0);
     println!(
         "sensevoice-small-int8  ({}, {:.1} MiB)\n  {}",

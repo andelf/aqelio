@@ -297,7 +297,9 @@ dependencies = [
  "aqelio-asr",
  "aqelio-capture",
  "aqelio-core",
+ "aqelio-homophone",
  "aqelio-inject",
+ "chrono",
  "clap",
  "dirs",
  "serde_json",
@@ -322,6 +324,7 @@ dependencies = [
  "anyhow",
  "aqelio-core",
  "cpal",
+ "libc",
 ]
 
 [[package]]
@@ -329,11 +332,17 @@ name = "aqelio-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bzip2 0.6.1",
  "dirs",
  "hound",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
  "toml 0.8.23",
 ]
 
@@ -349,9 +358,11 @@ dependencies = [
  "aqelio-inject",
  "axum",
  "cpal",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
+ "signal-hook",
  "subtle",
  "tempfile",
  "tokio",
@@ -375,6 +386,7 @@ dependencies = [
 name = "aqelio-homophone"
 version = "0.1.0"
 dependencies = [
+ "aqelio-core",
  "clap",
 ]
 
@@ -970,6 +982,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ced0551234e87afee12411d535648dd89d2e7f34c78b753395567aff3d447ff"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "chrono"
+version = "0.4.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+dependencies = [
+ "iana-time-zone",
+ "js-sys",
+ "num-traits",
+ "wasm-bindgen",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2271,6 +2296,30 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
+]
+
+[[package]]
+name = "iana-time-zone"
+version = "0.1.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
+dependencies = [
+ "android_system_properties",
+ "core-foundation-sys",
+ "iana-time-zone-haiku",
+ "js-sys",
+ "log",
+ "wasm-bindgen",
+ "windows-core",
+]
+
+[[package]]
+name = "iana-time-zone-haiku"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -4342,6 +4391,16 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "signal-hook"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
 
 [[package]]
 name = "signal-hook-registry"

@@ -7,12 +7,12 @@ mod app;
 mod asr;
 mod asr_api;
 mod history;
-mod httpengine;
 mod llm;
 mod playback;
 mod server;
 mod sounds;
 
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -44,6 +44,11 @@ fn run() -> Result<()> {
     if aqelio_core::protocol::daemon_alive(&sock) {
         anyhow::bail!("another aqeliod is already running (socket {})", sock.display());
     }
+    let (shutdown, signal_writer) = UnixStream::pair()?;
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        signal_hook::low_level::pipe::register(signal, signal_writer.try_clone()?)?;
+    }
+    drop(signal_writer);
     aqelio_core::paths::ensure_dirs()?;
     let settings_path = aqelio_core::config::Settings::default_path();
     let app: Arc<App> = App::new(settings_path)?;
@@ -53,8 +58,5 @@ fn run() -> Result<()> {
         env!("CARGO_PKG_VERSION"),
         std::process::id()
     );
-    let serve_result = server::serve(app.clone());
-    // On shutdown, drop the recorder cleanly and clear the socket.
-    let _ = std::fs::remove_file(&sock);
-    serve_result
+    server::serve(app, shutdown)
 }

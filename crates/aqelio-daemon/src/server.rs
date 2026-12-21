@@ -2,30 +2,43 @@
 //! Control requests use replies, including events from legacy bridges. The
 //! shortcut socket is one-way and scopes each hold to its client connection.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::app::App;
 
-pub fn serve(app: Arc<App>) -> Result<()> {
-    let path = aqelio_core::paths::control_socket();
-    let control = bind(&path)?;
-    let shortcut_path = aqelio_core::paths::shortcut_socket();
-    let shortcuts = bind(&shortcut_path)?;
-    eprintln!("[aqeliod] control socket: {}", path.display());
-    let shortcut_app = app.clone();
-    std::thread::spawn(move || accept(shortcuts, shortcut_app, handle_shortcuts));
-    accept(control, app, handle_conn);
-    Ok(())
+const MAX_CONNECTIONS: usize = 64;
+const MAX_CONTROL_LINE: u64 = 1024 * 1024;
+
+struct SocketPath(PathBuf);
+
+impl Drop for SocketPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
-fn bind(path: &Path) -> Result<UnixListener> {
+pub fn serve(app: Arc<App>, shutdown: UnixStream) -> Result<()> {
+    let path = aqelio_core::paths::control_socket();
+    let (control, _control_path) = bind(&path)?;
+    let (shortcuts, _shortcut_path) = bind(&aqelio_core::paths::shortcut_socket())?;
+    eprintln!("[aqeliod] control socket: {}", path.display());
+    let sockets = [(&control, handle_conn as Handler), (&shortcuts, handle_shortcuts)];
+    let result = accept(&sockets, &app, &shutdown);
+    app.shutdown();
+    result
+}
+
+fn bind(path: &Path) -> Result<(UnixListener, SocketPath)> {
     if path.exists() {
         // stale socket? refuse if something is actually listening
         if UnixStream::connect(path).is_ok() {
@@ -42,21 +55,57 @@ fn bind(path: &Path) -> Result<UnixListener> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).ok();
     }
-    Ok(listener)
+    let cleanup = SocketPath(path.to_owned());
+    listener.set_nonblocking(true)?;
+    Ok((listener, cleanup))
 }
 
-fn accept(listener: UnixListener, app: Arc<App>, handle: fn(UnixStream, Arc<App>) -> Result<()>) {
-    for conn in listener.incoming() {
-        match conn {
-            Ok(stream) => {
-                let app = app.clone();
-                std::thread::spawn(move || {
-                    if let Err(e) = handle(stream, app) {
-                        tracing::debug!("conn closed: {e}");
-                    }
-                });
+type Handler = fn(UnixStream, Arc<App>) -> Result<()>;
+
+fn accept(sockets: &[(&UnixListener, Handler); 2], app: &Arc<App>, shutdown: &UnixStream) -> Result<()> {
+    let poll_fd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut ready = [poll_fd(sockets[0].0.as_raw_fd()), poll_fd(sockets[1].0.as_raw_fd()), poll_fd(shutdown.as_raw_fd())];
+    // Each live worker keeps a clone. Shortcut clients have independent capacity.
+    let connections = [Arc::new(()), Arc::new(())];
+    loop {
+        // SAFETY: ready is a live, initialized array of descriptors for this call.
+        if unsafe { libc::poll(ready.as_mut_ptr(), ready.len() as libc::nfds_t, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
             }
-            Err(e) => tracing::warn!("accept failed: {e}"),
+            return Err(error).context("poll daemon sockets");
+        }
+        if ready[2].revents != 0 {
+            return Ok(());
+        }
+        for (((listener, handle), event), count) in sockets.iter().zip(&ready).zip(&connections) {
+            if event.revents & libc::POLLIN == 0 {
+                continue;
+            }
+            let (stream, _) = match listener.accept() {
+                Ok(conn) => conn,
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "accept failed");
+                    thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+            };
+            if Arc::strong_count(count) > MAX_CONNECTIONS {
+                continue;
+            }
+            let app = app.clone();
+            let connection = count.clone();
+            let handle = *handle;
+            if let Err(error) = thread::Builder::new().spawn(move || {
+                let _connection = connection;
+                if let Err(e) = handle(stream, app) {
+                    tracing::debug!("conn closed: {e}");
+                }
+            }) {
+                tracing::warn!(%error, "could not start socket worker");
+            }
         }
     }
 }
@@ -123,15 +172,18 @@ fn handle_shortcuts(stream: UnixStream, app: Arc<App>) -> Result<()> {
 
 fn handle_conn(stream: UnixStream, app: Arc<App>) -> Result<()> {
     let mut bridge = None;
-    stream.set_read_timeout(None).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone().context("clone")?);
     let mut writer = stream;
     let mut line = String::new();
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).context("read request")?;
+        let n = (&mut reader).take(MAX_CONTROL_LINE).read_line(&mut line).context("read request")?;
         if n == 0 {
             return Ok(()); // EOF (bridge or CLI went away)
+        }
+        if !line.ends_with('\n') {
+            anyhow::bail!("incomplete or oversized control request");
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {

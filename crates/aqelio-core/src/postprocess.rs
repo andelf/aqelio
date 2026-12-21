@@ -117,12 +117,12 @@ pub fn auto_insert_spaces(s: &str, punct: bool, cjk: bool) -> String {
                 let want_punct = punct && is_punct_space(prev_kind, kind);
 
                 if want_cjk || want_punct {
-                    let is_decimal_dot = prev == '.'
-                        && prev_kind == CharKind::Delimiter
-                        && classify(chars.get(i.wrapping_sub(2)).copied().unwrap_or(' '))
-                            == CharKind::Digit
-                        && kind == CharKind::Digit;
-                    if !is_decimal_dot {
+                    let is_token_char = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+                    let dot_in_token = prev == '.'
+                        && i >= 2
+                        && is_token_char(chars[i - 2])
+                        && is_token_char(c);
+                    if !dot_in_token {
                         out.push(' ');
                     }
                 }
@@ -192,7 +192,7 @@ mod tests {
             auto_insert_spaces("hello,world", true, false),
             "hello, world"
         );
-        assert_eq!(auto_insert_spaces("a.b", true, false), "a. b");
+        assert_eq!(auto_insert_spaces("a.b", true, false), "a.b");
         assert_eq!(auto_insert_spaces("ok!nice", true, false), "ok! nice");
     }
 

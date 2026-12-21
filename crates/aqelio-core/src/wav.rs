@@ -1,5 +1,7 @@
 //! Minimal wav I/O shared by the CLI and the daemon.
 
+use std::io::BufWriter;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -43,8 +45,9 @@ pub fn save_wav(path: &Path, samples: &[f32], sample_rate: u32) -> Result<()> {
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(path, spec)
-        .with_context(|| format!("create wav {}", path.display()))?;
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
+        .open(path).with_context(|| format!("create wav {}", path.display()))?;
+    let mut writer = hound::WavWriter::new(BufWriter::new(file), spec)?;
     for &s in samples {
         let clamped = s.clamp(-1.0, 1.0);
         writer.write_sample((clamped * i16::MAX as f32) as i16)?;

@@ -285,7 +285,7 @@ fn main() -> ExitCode {
     ignore_sigpipe();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
 
     let cli = Cli::parse();
     match run(cli) {
@@ -360,7 +360,9 @@ fn daemon_up() -> bool {
 
 fn daemon_call(command: &str, mut args: Map<String, Value>) -> Result<Value> {
     let mut client = Client::connect(&socket_path())?;
-    client.set_timeout(std::time::Duration::from_secs(600))?;
+    // A first-use transcript may wait for a download and its mirror fallback.
+    let timeout = if command == "transcribe_file_wait" { 3600 } else { 600 };
+    client.set_timeout(std::time::Duration::from_secs(timeout))?;
     args.insert("command".into(), json!(command));
     let reply = client.call(Value::Object(args))?;
     if let Some(err) = aqelio_core::protocol::error_of(&reply) {
@@ -818,26 +820,13 @@ fn cmd_transcribe(args: TranscribeArgs) -> Result<()> {
         let mut m = Map::new();
         m.insert("path".into(), json!(args.file.display().to_string()));
         m.insert("insert".into(), json!(args.insert));
-        let reply = daemon_call("transcribe_file", m)?;
-        let _ = reply;
-        // wait for completion
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let st = daemon_call("status", Map::new())?;
-            if !matches!(st["phase"].as_str(), Some("transcribing" | "delivering")) {
-                let last = &st["last"];
-                if let Some(text) = last["text"].as_str() {
-                    if last["failed"].as_bool().unwrap_or(false) {
-                        bail!("transcription failed: {}", last["error"].as_str().unwrap_or(""));
-                    }
-                    println!("{text}");
-                }
-                if let Some(e) = st["lastError"].as_str().filter(|s| !s.is_empty()) {
-                    eprintln!("[aqelio] {e}");
-                }
-                return Ok(());
-            }
+        let reply = daemon_call("transcribe_file_wait", m)?;
+        let text = reply["text"].as_str().context("daemon reply is missing transcript text")?;
+        if let Some(warning) = reply["warning"].as_str() {
+            eprintln!("[aqelio] {warning}");
         }
+        println!("{text}");
+        return Ok(());
     }
     local::transcribe_local(&args.file, args.insert)
 }
@@ -861,22 +850,9 @@ fn cmd_serve() -> Result<()> {
 }
 
 fn format_epoch(ms: u64) -> String {
-    let secs = (ms / 1000) as i64;
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    // civil-from-days (Howard Hinnant), no chrono dep
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097; // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
-    let y0 = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
-    let y = if m <= 2 { y0 + 1 } else { y0 };
-    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+    chrono::DateTime::from_timestamp_millis(ms as i64)
+        .map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S %:z").to_string())
+        .unwrap_or_else(|| ms.to_string())
 }
 
 // ---------------- waybar tray ----------------
@@ -970,7 +946,7 @@ fn cmd_doctor() -> Result<()> {
         }
     }
     let model_dir = aqelio_core::models::models_base_dir().join(aqelio_core::models::SENSEVOICE_MODEL_DIR);
-    line("model", model_dir.join("model.int8.onnx").is_file(), &model_dir.display().to_string());
+    line("model", aqelio_core::models::sensevoice_ready(&model_dir), &model_dir.display().to_string());
 
     let lua = dirs::config_dir().map(|d| d.join("hypr").join("aqelio.lua"));
     line("hypr integration", lua.as_ref().is_some_and(|p| p.is_file()), &format!("{} (aqelio hyprland install)", lua.map(|p| p.display().to_string()).unwrap_or_default()));

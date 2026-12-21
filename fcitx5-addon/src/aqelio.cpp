@@ -8,12 +8,10 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <cstring>
 #include <string>
 
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -168,11 +166,12 @@ void AqelioCommit::openSocket() {
     if (::access(path.c_str(), F_OK) == 0) {
         // stale leftover from a dead fcitx5? probe: if connect succeeds,
         // another instance is live and we must not clobber it.
-        int probe = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        int probe = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
         std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
-        bool alive = probe >= 0 && ::connect(probe, (sockaddr *)&addr, sizeof(addr)) == 0;
+        bool alive = probe >= 0 && (::connect(probe, (sockaddr *)&addr, sizeof(addr)) == 0 ||
+                                    errno == EAGAIN);
         if (probe >= 0) {
             ::close(probe);
         }
@@ -210,7 +209,7 @@ void AqelioCommit::openSocket() {
     ioSource_ = loop->addIOEvent(
         listenFd_, fcitx::IOEventFlag::In,
         [this](fcitx::EventSourceIO *, int, fcitx::IOEventFlags) {
-            onClient();
+            acceptClient();
             return true;
         });
     FCITX_INFO() << "aqelio-fcitx5: listening on " << path;
@@ -218,6 +217,7 @@ void AqelioCommit::openSocket() {
 
 void AqelioCommit::closeSocket() {
     ioSource_.reset();
+    closeClient();
     if (listenFd_ >= 0) {
         ::close(listenFd_);
         listenFd_ = -1;
@@ -225,46 +225,65 @@ void AqelioCommit::closeSocket() {
     }
 }
 
-void AqelioCommit::onClient() {
-    int client = ::accept4(listenFd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
-    if (client < 0) {
+void AqelioCommit::acceptClient() {
+    clientFd_ = ::accept4(listenFd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (clientFd_ < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             return;
         }
         FCITX_ERROR() << "aqelio-fcitx5: accept: " << std::strerror(errno);
         return;
     }
-    using namespace std::chrono;
-    const auto deadline = steady_clock::now() + milliseconds(200);
+    ioSource_->setEnabled(false);
+    auto &loop = instance_->eventLoop();
+    clientSource_ = loop.addIOEvent(clientFd_, fcitx::IOEventFlag::In,
+        [this](fcitx::EventSourceIO *, int, fcitx::IOEventFlags) {
+            readClient();
+            return true;
+        });
+    clientTimer_ = loop.addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 200000, 1000,
+        [this](fcitx::EventSourceTime *, uint64_t) {
+            closeClient();
+            return true;
+        });
+}
+
+void AqelioCommit::readClient() {
     constexpr size_t maxRequestBytes = 64 * 1024;
-    std::string line;
-    while (line.size() < maxRequestBytes) {
-        const auto remaining = ceil<milliseconds>(deadline - steady_clock::now()).count();
-        if (remaining <= 0) {
-            break;
+    char buf[4096];
+    while (clientLine_.size() < maxRequestBytes) {
+        ssize_t n = ::read(clientFd_, buf, std::min(sizeof(buf), maxRequestBytes - clientLine_.size()));
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            return;
         }
-        pollfd p{client, POLLIN, 0};
-        int pr = ::poll(&p, 1, static_cast<int>(remaining));
-        if (pr <= 0) {
-            break;
-        }
-        char buf[4096];
-        ssize_t n = ::read(client, buf, std::min(sizeof(buf), maxRequestBytes - line.size()));
         if (n <= 0) {
             break;
         }
-        line.append(buf, size_t(n));
-        if (line.find('\n') != std::string::npos) {
+        clientLine_.append(buf, size_t(n));
+        if (clientLine_.find('\n', clientLine_.size() - size_t(n)) != std::string::npos) {
             break;
         }
     }
     std::string text;
     const char *reply = "err invalid request\n";
-    if (!line.empty() && line.back() == '\n' && extractText(line, text) && !text.empty()) {
+    if (!clientLine_.empty() && clientLine_.back() == '\n' && extractText(clientLine_, text) && !text.empty()) {
         reply = commitTo(instance_, text) ? "ok\n" : "err no focused input context\n";
     }
-    ::send(client, reply, std::strlen(reply), MSG_NOSIGNAL);
-    ::close(client);
+    ::send(clientFd_, reply, std::strlen(reply), MSG_NOSIGNAL);
+    closeClient();
+}
+
+void AqelioCommit::closeClient() {
+    clientSource_.reset();
+    clientTimer_.reset();
+    clientLine_.clear();
+    if (clientFd_ >= 0) {
+        ::close(clientFd_);
+        clientFd_ = -1;
+    }
+    if (ioSource_) {
+        ioSource_->setEnabled(true);
+    }
 }
 
 } // namespace aqelio

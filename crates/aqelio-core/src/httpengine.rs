@@ -6,8 +6,8 @@
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
-use aqelio_core::config::EngineProfile;
-use aqelio_core::wav;
+use crate::config::EngineProfile;
+use crate::wav;
 
 /// samples: f32 mono at 16 kHz.
 pub fn transcribe(

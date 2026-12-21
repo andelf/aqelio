@@ -12,12 +12,21 @@ use aqelio_core::config::PlaybackBehavior;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub struct Playback(Sender<PlaybackBehavior>);
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+use std::thread::JoinHandle;
+
+pub struct Playback {
+    tx: Sender<PlaybackBehavior>,
+    stopping: Arc<AtomicBool>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
 
 impl Playback {
     pub fn spawn() -> Self {
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = stopping.clone();
+        let worker = std::thread::spawn(move || {
             let journal = aqelio_core::paths::runtime_dir().join("playback-restore.json");
             let mut managed: BTreeMap<u32, Adjustment> = match std::fs::read(&journal) {
                 Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -39,30 +48,21 @@ impl Playback {
                 } else {
                     rx.recv_timeout(interval)
                 };
-                match update {
-                    Ok(new_mode) => {
-                        if mode != new_mode && new_mode == PlaybackBehavior::KeepPlaying {
-                            released.clear();
+                if stop.load(Ordering::Relaxed) || matches!(update, Err(RecvTimeoutError::Disconnected)) {
+                    if !managed.is_empty() {
+                        if let Err(error) = reconcile(&journal, &mut managed, &mut released, PlaybackBehavior::KeepPlaying, true) {
+                            tracing::warn!(%error, "could not restore playback volumes at shutdown");
                         }
-                        mode = new_mode;
                     }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => {
-                        for _ in 0..4 {
-                            if managed.is_empty() {
-                                break;
-                            }
-                            let _ = reconcile(
-                                &journal,
-                                &mut managed,
-                                &mut released,
-                                PlaybackBehavior::KeepPlaying,
-                            );
-                        }
-                        return;
-                    }
+                    return;
                 }
-                interval = match reconcile(&journal, &mut managed, &mut released, mode) {
+                if let Ok(new_mode) = update {
+                    if mode != new_mode && new_mode == PlaybackBehavior::KeepPlaying {
+                        released.clear();
+                    }
+                    mode = new_mode;
+                }
+                interval = match reconcile(&journal, &mut managed, &mut released, mode, false) {
                     Ok(true) => Duration::from_millis(35),
                     Ok(false) => Duration::from_millis(250),
                     Err(error) => {
@@ -72,11 +72,19 @@ impl Playback {
                 };
             }
         });
-        Self(tx)
+        Self { tx, stopping, worker: Mutex::new(Some(worker)) }
     }
 
     pub fn set(&self, mode: PlaybackBehavior) {
-        let _ = self.0.send(mode);
+        let _ = self.tx.send(mode);
+    }
+
+    pub fn shutdown(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        self.set(PlaybackBehavior::KeepPlaying);
+        if let Some(worker) = self.worker.lock().unwrap().take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -189,6 +197,7 @@ fn reconcile(
     managed: &mut BTreeMap<u32, Adjustment>,
     released: &mut BTreeMap<u32, String>,
     mode: PlaybackBehavior,
+    immediate_restore: bool,
 ) -> Result<bool> {
     let streams: Vec<Value> =
         serde_json::from_slice(&pactl(&["--format=json", "list", "sink-inputs"])?)?;
@@ -234,7 +243,11 @@ fn reconcile(
             );
         }
         if let Some(entry) = managed.get_mut(&s.id) {
-            let next = fade_step(&entry.applied, &entry.original, percent);
+            let next = if immediate_restore {
+                entry.original.clone()
+            } else {
+                fade_step(&entry.applied, &entry.original, percent)
+            };
             if next != entry.applied {
                 pending.push(s.id);
                 entry.pending = Some(next);
@@ -256,9 +269,17 @@ fn reconcile(
         let entry = managed.get_mut(id).unwrap();
         let target = entry.pending.as_ref().unwrap();
         match set_volume(*id, target) {
-            Ok(()) => changed = true,
+            Ok(()) => {
+                changed = true;
+                if immediate_restore {
+                    managed.remove(id);
+                }
+            }
             Err(error) => tracing::debug!(%error, "could not adjust playback stream"),
         }
+    }
+    if immediate_restore && changed {
+        snapshot(journal, managed)?;
     }
     Ok(changed)
 }

@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod hotkey;
+pub mod httpengine;
 pub mod models;
 pub mod paths;
 pub mod postprocess;

@@ -13,20 +13,18 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 
-use aqelio_capture::Recorder;
+use aqelio_capture::{Recorder, MAX_RECORDING_DURATION};
 use aqelio_core::config::{options_json, Settings};
 use aqelio_core::hotkey::HotkeyPolicy;
 use aqelio_inject::{deliver, PasteTarget};
 use aqelio_core::paths;
-use aqelio_core::postprocess::apply_dictation_transforms;
-use aqelio_homophone::{embedded_common_rules, embedded_lexicon, Lexicon, ReplaceRuleSet};
+use aqelio_homophone::{dictation, embedded_common_rules, embedded_lexicon, Lexicon, ReplaceRuleSet};
 
 use crate::asr::{AsrHandle, AsrSpec};
 use crate::history::{now_ms, Entry, Store};
 use crate::playback::Playback;
 use crate::sounds::{self, Cue};
 
-const MAX_RECORDING_DURATION: Duration = Duration::from_secs(60);
 const RECORDING_WARNING_LEAD: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,11 +52,14 @@ struct Hotkeys {
     hold: Option<(u64, Instant)>,
 }
 
+type PipelineResult = Result<(String, Option<String>)>;
+
 struct PipelineJob {
     recording: aqelio_capture::Recording,
     insert_override: Option<bool>,
     replace_ts: Option<u64>,
     target: PasteTarget,
+    completion: Option<Sender<PipelineResult>>,
 }
 
 struct ActiveRecording {
@@ -68,6 +69,7 @@ struct ActiveRecording {
 }
 
 struct Session {
+    stopping: bool,
     recording: Option<ActiveRecording>,
     processing: (Phase, Instant),
     pending: VecDeque<PipelineJob>,
@@ -130,6 +132,7 @@ impl App {
             settings: Mutex::new(settings),
             settings_path,
             session: Mutex::new(Session {
+                stopping: false,
                 recording: None,
                 processing: (Phase::Idle, Instant::now()),
                 pending: VecDeque::new(),
@@ -157,6 +160,17 @@ impl App {
         Ok(app)
     }
 
+    pub fn shutdown(&self) {
+        {
+            let mut session = self.session.lock().unwrap();
+            session.stopping = true;
+            session.recording = None;
+            session.pending.clear();
+        }
+        self.playback.shutdown();
+        self.recorder.lock().unwrap().take();
+    }
+
     fn phase(&self) -> Phase {
         self.session.lock().unwrap().status().0
     }
@@ -179,6 +193,9 @@ impl App {
             (settings.general.clone(), settings.audio.clone())
         };
         let mut session = self.session.lock().unwrap();
+        if session.stopping {
+            bail!("daemon is shutting down");
+        }
         if session.recording.is_some() {
             bail!("already recording");
         }
@@ -246,10 +263,8 @@ impl App {
                 tracing::info!("recording cancelled ({via})");
                 return Ok(json!({"phase": session.status().0.as_str(), "cancelled": true}));
             }
-            let mut recording = rec.end();
+            let recording = rec.end();
             if timed_out {
-                let max_samples = recording.sample_rate as usize * MAX_RECORDING_DURATION.as_secs() as usize;
-                recording.samples.truncate(max_samples);
                 if general.enable_sound_effects {
                     sounds::play(Cue::TimeLimit, &general.sound_effect_theme, general.sound_effect_volume);
                 }
@@ -266,7 +281,7 @@ impl App {
         };
         let samples = recording.samples.len();
         let target = PasteTarget::capture();
-        self.enqueue(&mut session, PipelineJob { recording, insert_override: None, replace_ts: None, target });
+        self.enqueue(&mut session, PipelineJob { recording, insert_override: None, replace_ts: None, target, completion: None });
         drop(session);
         if !timed_out && general.enable_sound_effects {
             sounds::play(Cue::Stop, &general.sound_effect_theme, general.sound_effect_volume);
@@ -281,16 +296,30 @@ impl App {
     }
 
     /// Transcribe a file (no capture); when `insert`, deliver after.
-    pub fn transcribe_file(self: &Arc<Self>, path: PathBuf, insert: bool) -> Result<Value> {
+    pub fn transcribe_file(self: &Arc<Self>, path: PathBuf, insert: bool, wait: bool) -> Result<Value> {
         let target = if insert { PasteTarget::capture() } else { PasteTarget::default() };
         let rec = aqelio_core::wav::load_wav(&path)
             .map(|(samples, rate)| aqelio_capture::Recording { samples, sample_rate: rate })?;
-        self.enqueue_file(PipelineJob { recording: rec, insert_override: Some(insert), replace_ts: None, target })?;
+        let (completion, receiver) = mpsc::channel();
+        self.enqueue_file(PipelineJob {
+            recording: rec,
+            insert_override: Some(insert),
+            replace_ts: None,
+            target,
+            completion: wait.then_some(completion),
+        })?;
+        if wait {
+            let (text, warning) = receiver.recv().context("transcription worker stopped")??;
+            return Ok(json!({"text": text, "warning": warning}));
+        }
         Ok(json!({"phase": "transcribing", "file": path.display().to_string()}))
     }
 
     fn enqueue_file(self: &Arc<Self>, job: PipelineJob) -> Result<()> {
         let mut session = self.session.lock().unwrap();
+        if session.stopping {
+            bail!("daemon is shutting down");
+        }
         let (phase, _) = session.status();
         if phase != Phase::Idle {
             bail!("busy ({})", phase.as_str());
@@ -315,7 +344,24 @@ impl App {
                     session.set_processing(Phase::Transcribing);
                     job
                 };
-                app.run_pipeline(job);
+                let mut job = job;
+                let completion = job.completion.take();
+                let result = app.run_pipeline(job);
+                let idle = {
+                    let mut session = app.session.lock().unwrap();
+                    if session.pending.is_empty() {
+                        session.set_processing(Phase::Idle);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if let Some(completion) = completion {
+                    let _ = completion.send(result);
+                }
+                if idle {
+                    break;
+                }
             });
         }
     }
@@ -374,8 +420,8 @@ impl App {
     /// `insert_override`: None = normal dictation (follows general.autoPaste);
     /// Some(true) = transcribe-file and insert; Some(false) = retry (no
     /// delivery; `replace_ts`, when given, removes the superseded entry first).
-    fn run_pipeline(self: &Arc<Self>, job: PipelineJob) {
-        let PipelineJob { recording: rec, insert_override, replace_ts, target } = job;
+    fn run_pipeline(self: &Arc<Self>, job: PipelineJob) -> PipelineResult {
+        let PipelineJob { recording: rec, insert_override, replace_ts, target, .. } = job;
         let settings = self.settings.lock().unwrap().clone();
         let t0 = Instant::now();
         // (text, engine, model-label)
@@ -387,7 +433,7 @@ impl App {
             }
             let lang = settings.asr_language();
             if profile.engine == "http" {
-                let text = crate::httpengine::transcribe(&profile, &samples, &lang)?;
+                let text = aqelio_core::httpengine::transcribe(&profile, &samples, &lang)?;
                 Ok((text, "http".into(), profile.model.clone()))
             } else {
                 let spec = AsrSpec::from_profile(&profile, &lang)?;
@@ -406,27 +452,29 @@ impl App {
                 if g.enable_sound_effects {
                     sounds::play(Cue::Error, &g.sound_effect_theme, g.sound_effect_volume);
                 }
+                let entry = Entry {
+                    ts: now_ms(),
+                    text: String::new(),
+                    audio_seconds: rec.duration_secs(),
+                    transcribe_ms: t0.elapsed().as_millis() as u64,
+                    profile: settings.engine.profile.clone(),
+                    language: settings.asr_language(),
+                    engine: settings.active_profile().engine,
+                    model: String::new(),
+                    delivery: String::new(),
+                    failed: true,
+                    error: msg.clone(),
+                    audio: None,
+                };
+                *self.last.lock().unwrap() = Some(entry.clone());
                 if settings.history.enabled {
-                    let entry = Entry {
-                        ts: now_ms(),
-                        text: String::new(),
-                        audio_seconds: rec.duration_secs(),
-                        transcribe_ms: t0.elapsed().as_millis() as u64,
-                        profile: settings.engine.profile.clone(),
-                        language: settings.asr_language(),
-                        engine: settings.active_profile().engine,
-                        model: String::new(),
-                        delivery: String::new(),
-                        failed: true,
-                        error: msg.clone(),
-                        audio: None,
-                    };
                     let _ = self.history.lock().unwrap().append(entry);
                 }
-                return;
+                return Err(e.context("transcription failed"));
             }
         };
 
+        let mut warning = None;
         let transcribe_ms = t0.elapsed().as_millis() as u64;
         let text = self.postprocess(&settings, &text);
         // optional LLM cleanup (tone). On failure keep the raw text and note
@@ -436,8 +484,9 @@ impl App {
                 Ok(cleaned) => cleaned,
                 Err(e) => {
                     tracing::warn!("cleanup failed, keeping raw text: {e:#}");
-                    *self.last_error.lock().unwrap() =
-                        Some(format!("cleanup skipped: {e:#}"));
+                    let msg = format!("cleanup skipped: {e:#}");
+                    *self.last_error.lock().unwrap() = Some(msg.clone());
+                    warning = Some(msg);
                     text
                 }
             }
@@ -514,7 +563,8 @@ impl App {
                 Err(e) => {
                     let msg = format!("inject failed: {e:#}");
                     tracing::error!("{msg}");
-                    *self.last_error.lock().unwrap() = Some(msg);
+                    *self.last_error.lock().unwrap() = Some(msg.clone());
+                    warning = Some(msg);
                     "failed".into()
                 }
             };
@@ -531,40 +581,17 @@ impl App {
             };
             finalize(self, entry, delivery);
         }
+        Ok((text, warning))
     }
 
     pub fn postprocess(&self, settings: &Settings, raw: &str) -> String {
-        let mut text = raw.trim().to_string();
-        // vocabulary: plain replacements + homophone rules
-        text = {
-            let rules = self.vocab_rules.lock().unwrap().clone();
-            apply_vocab(&self.lexicon, &rules, &settings.vocab, &text)
-        };
-        apply_dictation_transforms(&text, settings.postprocess.dictation_options())
+        let rules = self.vocab_rules.lock().unwrap().clone();
+        dictation::postprocess(&self.lexicon, &rules, settings, raw)
     }
 
     pub fn rebuild_vocab_rules(&self) {
         let terms = self.settings.lock().unwrap().vocab.terms.clone();
-        let mut pairs: Vec<(String, String)> = embedded_common_rules()
-            .iter()
-            .map(|(p, w)| (p.to_string(), w.to_string()))
-            .collect();
-        // extra rules from terms: pronunciation(replacement) → word, and
-        // pronunciation(word) → word (normalizes any same-sound spelling)
-        for t in &terms {
-            for source in std::iter::once(&t.word).chain(t.replacements.iter()) {
-                if source.is_empty() {
-                    continue;
-                }
-                let pron = aqelio_homophone::pronounce_phrase(&self.lexicon, source);
-                if !pron.is_empty() && pron != **source && pron != t.word {
-                    pairs.push((pron, t.word.clone()));
-                }
-            }
-        }
-        let refs: Vec<(&str, &str)> = pairs.iter().map(|(p, w)| (p.as_str(), w.as_str())).collect();
-        let custom = ReplaceRuleSet::from_pairs(&refs);
-        *self.vocab_rules.lock().unwrap() = Arc::new(custom);
+        *self.vocab_rules.lock().unwrap() = Arc::new(dictation::build_rules(&self.lexicon, &terms));
     }
 
     // ---------------- command dispatch ----------------
@@ -670,13 +697,13 @@ impl App {
                 Ok(json!({"cleared": n}))
             }
             "history_retry" => self.cmd_history_retry(req),
-            "transcribe_file" => {
+            "transcribe_file" | "transcribe_file_wait" => {
                 let path = req.str_arg("path");
                 if path.is_empty() {
                     bail!("transcribe_file needs path");
                 }
                 let insert = req.get("insert").and_then(Value::as_bool).unwrap_or(false);
-                self.transcribe_file(PathBuf::from(path), insert)
+                self.transcribe_file(PathBuf::from(path), insert, cmd == "transcribe_file_wait")
             }
             "inject_test" => self.cmd_inject_test(req),
             "vocab_list" => {
@@ -856,7 +883,7 @@ impl App {
 
     fn models_json(&self) -> Value {
         let dir = paths::models_dir().join(aqelio_core::models::SENSEVOICE_MODEL_DIR);
-        let installed = dir.join("model.int8.onnx").is_file() || dir.join("model.onnx").is_file();
+        let installed = aqelio_core::models::sensevoice_ready(&dir);
         let size = std::fs::metadata(dir.join("model.int8.onnx")).map(|m| m.len()).unwrap_or(0);
         json!({
             "models": [{
@@ -894,14 +921,10 @@ impl App {
 
     fn cmd_models_remove(self: &Arc<Self>, req: &Value) -> Result<Value> {
         require_confirm(req)?;
-        let dir = paths::models_dir().join(aqelio_core::models::SENSEVOICE_MODEL_DIR);
-        if !dir.exists() {
-            bail!("nothing to remove at {}", dir.display());
-        }
         if self.phase() != Phase::Idle {
             bail!("cannot remove models while {}", self.phase().as_str());
         }
-        std::fs::remove_dir_all(&dir)?;
+        let dir = aqelio_core::models::remove_sensevoice_model()?;
         Ok(json!({"removed": dir.display().to_string()}))
     }
 
@@ -961,6 +984,7 @@ impl App {
             insert_override: Some(false),
             replace_ts: Some(ts),
             target: PasteTarget::default(),
+            completion: None,
         })?;
         Ok(json!({"retrying": ts}))
     }
@@ -1086,21 +1110,4 @@ fn run(args: &[&str]) -> Result<std::process::Output> {
         );
     }
     Ok(out)
-}
-
-
-
-fn apply_vocab(lexicon: &Lexicon, rules: &ReplaceRuleSet, vocab: &aqelio_core::config::Vocab, text: &str) -> String {
-    let mut out = text.to_string();
-    // 1. literal replacement of known misrecognitions
-    for t in &vocab.terms {
-        for r in &t.replacements {
-            if !r.is_empty() && r != &t.word && out.contains(r.as_str()) {
-                out = out.replace(r.as_str(), &t.word);
-            }
-        }
-    }
-    // 2. pinyin homophone rules (Chinese readings)
-    out = aqelio_homophone::replace_text(lexicon, rules, &Default::default(), &out);
-    out
 }

@@ -28,3 +28,5 @@ pub fn embedded_lexicon() -> Lexicon {
 pub fn embedded_common_rules() -> ReplaceRuleSet {
     ReplaceRuleSet::parse(include_str!("../assets/common-mistakes.rules.txt"))
 }
+
+pub mod dictation;

@@ -13,6 +13,8 @@ description = "Open-model dictation for Linux desktops (Wayland/Hyprland)"
 aqelio-core = { path = "crates/aqelio-core" }
 aqelio-capture = { path = "crates/aqelio-capture" }
 aqelio-asr = { path = "crates/aqelio-asr" }
+aqelio-homophone = { path = "crates/aqelio-homophone" }
+chrono = "0.4"
 aqelio-inject = { path = "crates/aqelio-inject" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

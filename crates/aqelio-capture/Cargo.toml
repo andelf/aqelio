@@ -9,3 +9,4 @@ description = "aqelio microphone capture (cpal / PipeWire)"
 aqelio-core = { path = "../aqelio-core" }
 anyhow = "1"
 cpal = { version = "0.18", features = ["pipewire"] }
+libc = "0.2"

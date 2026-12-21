@@ -28,6 +28,9 @@ impl SenseVoice {
         use_itn: bool,
         num_threads: i32,
     ) -> Result<Self> {
+        for name in ["model.int8.onnx", "tokens.txt"] {
+            anyhow::ensure!(model_dir.join(name).is_file(), "missing {name} in {}", model_dir.display());
+        }
         let mut config = OfflineRecognizerConfig::default();
         config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
             model: Some(

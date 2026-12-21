@@ -5,20 +5,23 @@
 //! - [`Recorder`] — persistent, gateable stream for the daemon: the stream
 //!   stays warm (keepMicrophoneReady) and `begin()/end()` delimit a session.
 
-use std::io::Read;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 
-use aqelio_core::resample::resample_linear;
+use aqelio_core::resample::resample;
 
 /// Sample rate SenseVoice expects.
 pub const TARGET_RATE: u32 = 16_000;
+pub const MAX_RECORDING_DURATION: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub struct InputDeviceInfo {
@@ -99,7 +102,7 @@ impl Recording {
 
     /// Resample to SenseVoice's expected 16 kHz mono.
     pub fn to_16k(&self) -> Vec<f32> {
-        resample_linear(&self.samples, self.sample_rate, TARGET_RATE)
+        resample(&self.samples, self.sample_rate, TARGET_RATE)
     }
 }
 
@@ -114,7 +117,7 @@ struct CapShared {
 }
 
 impl CapShared {
-    fn push(&self, mono: impl Iterator<Item = f32>) {
+    fn push(&self, mono: impl Iterator<Item = f32>, max_samples: usize) {
         if !self.gate.load(Ordering::Relaxed) {
             return;
         }
@@ -124,7 +127,7 @@ impl CapShared {
         }
         let mut sumsq = 0f64;
         let mut n = 0usize;
-        for s in mono {
+        for s in mono.take(max_samples.saturating_sub(sink.len())) {
             let s = s.clamp(-1.0, 1.0);
             sumsq += (s as f64) * (s as f64);
             n += 1;
@@ -146,16 +149,17 @@ where
     f32: FromSample<T>,
 {
     let channels = usize::from(config.channels.max(1));
+    let max_samples = config.sample_rate as usize * MAX_RECORDING_DURATION.as_secs() as usize;
     let fault = shared.fault.clone();
     let owner = std::thread::current();
     let on_data = move |data: &[T], _info: &cpal::InputCallbackInfo| {
         if channels == 1 {
-            shared.push(data.iter().map(|&s| s.to_sample::<f32>()));
+            shared.push(data.iter().map(|&s| s.to_sample::<f32>()), max_samples);
         } else {
             shared.push(data.chunks(channels).map(|frame| {
                 let sum: f32 = frame.iter().map(|&s| s.to_sample::<f32>()).sum();
                 sum / frame.len() as f32
-            }));
+            }), max_samples);
         }
     };
     device
@@ -322,14 +326,36 @@ pub fn record_until_enter(wanted: Option<&str>) -> Result<Recording> {
         recorder.sample_rate()
     );
 
-    // Block until Enter (or stdin EOF for piped/daemon use).
-    let mut byte = [0u8; 1];
+    let mut stdin = io::stdin().lock();
+    // Poll before reading so a quiet terminal cannot hold the microphone open.
+    let mut input = libc::pollfd { fd: stdin.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let deadline = Instant::now() + MAX_RECORDING_DURATION;
+    let mut bytes = [0u8; 1024];
     loop {
-        match std::io::stdin().read(&mut byte) {
+        if let Some(error) = recorder.fault() {
+            return Err(error).context("capture stopped before recording finished");
+        }
+        if Instant::now() >= deadline {
+            eprintln!("[aqelio] reached the recording time limit");
+            break;
+        }
+        // SAFETY: input is one initialized descriptor, written only by this call.
+        match unsafe { libc::poll(&mut input, 1, 250) } {
+            0 => continue,
+            -1 => {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error).context("wait for stdin (Enter to stop)");
+            }
+            _ => {}
+        }
+        match stdin.read(&mut bytes) {
             Ok(0) => break,
-            Ok(_) if byte[0] == b'\n' || byte[0] == b'\r' => break,
+            Ok(n) if bytes[..n].iter().any(|byte| matches!(byte, b'\n' | b'\r')) => break,
             Ok(_) => {}
-            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e).context("read stdin (Enter to stop)"),
         }
     }

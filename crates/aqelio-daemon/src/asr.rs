@@ -51,22 +51,13 @@ impl AsrSpec {
     }
 
     fn ensure_model(&self) -> Result<()> {
-        if self.model_dir.join("model.int8.onnx").is_file() {
-            return Ok(());
-        }
-        if !self.model_dir.join("model.onnx").is_file() {
-            // Managed SenseVoice: download on first use (progress to journal).
-            let managed = aqelio_core::models::models_base_dir()
-                .join(aqelio_core::models::SENSEVOICE_MODEL_DIR);
-            if self.model_dir == managed {
-                eprintln!("[aqeliod] SenseVoice model missing — downloading…");
-                aqelio_core::models::ensure_sensevoice_model()?;
-                return Ok(());
-            }
-            bail!(
-                "no model.onnx/model.int8.onnx under {} — run `aqelio models download` or set engine.profiles.*.modelDir",
-                self.model_dir.display()
-            );
+        use aqelio_core::models;
+
+        let managed = models::models_base_dir().join(models::SENSEVOICE_MODEL_DIR);
+        if self.model_dir == managed {
+            models::ensure_sensevoice_model()?;
+        } else if !models::sensevoice_ready(&self.model_dir) {
+            bail!("model.int8.onnx and tokens.txt are required in {}", self.model_dir.display());
         }
         Ok(())
     }

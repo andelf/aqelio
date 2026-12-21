@@ -19,11 +19,8 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 pub fn fallback_runtime_dir() -> PathBuf {
-    // Keep the existing fallback for CLI and desktop sessions without XDG_RUNTIME_DIR.
-    let uid = std::env::var("UID")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(1000);
+    // SAFETY: getuid has no arguments and cannot fail.
+    let uid = unsafe { libc::getuid() };
     PathBuf::from(format!("/tmp/aqelio-runtime-{uid}"))
 }
 
@@ -57,15 +54,11 @@ pub fn recordings_dir() -> PathBuf {
 /// Create config/data/runtime dirs; returns Ok(()) on success.
 pub fn ensure_dirs() -> std::io::Result<()> {
     std::fs::create_dir_all(config_dir())?;
-    std::fs::create_dir_all(data_dir())?;
-    std::fs::create_dir_all(recordings_dir())?;
-    let rt = runtime_dir();
-    std::fs::create_dir_all(&rt)?;
-    // Tighten runtime dir permissions (socket inside is privileged-ish).
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700));
+    for dir in [data_dir(), recordings_dir(), runtime_dir()] {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
