@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub enum Cue {
     Start,
     Stop,
+    TimeLimit,
     Error,
 }
 
@@ -19,6 +20,7 @@ fn tones(cue: &Cue, theme: &str) -> Vec<(f32, f32)> {
         (Cue::Start, "mechanical") => vec![(220.0, 0.05), (330.0, 0.05), (440.0, 0.06)],
         (Cue::Stop, "mechanical") => vec![(440.0, 0.05), (330.0, 0.05), (220.0, 0.06)],
         (Cue::Error, _) => vec![(196.0, 0.12), (185.0, 0.16)],
+        (Cue::TimeLimit, _) => vec![(0.0, 0.04), (640.0, 0.10), (0.0, 0.06), (640.0, 0.10)],
         (Cue::Start, _) => vec![(660.0, 0.09)],
         (Cue::Stop, _) => vec![(440.0, 0.09)],
     }
@@ -30,8 +32,9 @@ pub fn play(cue: Cue, theme: &str, volume: f32) {
         return;
     }
     let seq = tones(&cue, theme);
+    let volume = volume.clamp(0.0, 1.0) * if matches!(cue, Cue::TimeLimit) { 0.65 } else { 1.0 };
     std::thread::spawn(move || {
-        if let Err(e) = play_blocking(&seq, volume.clamp(0.0, 1.0)) {
+        if let Err(e) = play_blocking(&seq, volume) {
             tracing::debug!("sound skipped: {e}");
         }
     });

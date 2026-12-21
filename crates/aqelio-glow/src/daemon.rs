@@ -30,6 +30,7 @@ pub struct Snapshot {
     pub rms: f32,
     pub show: bool,
     pub style: Style,
+    pub recording_limit_warning_age: Option<f32>,
 }
 
 impl Snapshot {
@@ -41,6 +42,7 @@ impl Snapshot {
             rms: 0.0,
             show: false,
             style: Style::None,
+            recording_limit_warning_age: None,
         }
     }
 
@@ -79,6 +81,10 @@ pub fn parse_state(reply: &Value) -> Snapshot {
         rms,
         show,
         style,
+        recording_limit_warning_age: reply
+            .get("recordingLimitWarningAge")
+            .and_then(Value::as_f64)
+            .map(|age| age as f32),
     }
 }
 

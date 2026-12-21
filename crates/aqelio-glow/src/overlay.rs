@@ -21,10 +21,10 @@ use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use tracing::{debug, info, warn};
 
 use crate::daemon::{Daemon, Phase, Snapshot, Style};
-use crate::hypr::Hypr;
+use crate::hypr::{ActiveWindow, Hypr};
 use crate::render::{
-    advance_recording, fade_gain, local_rect, paint_glow, paint_pill, rect_center_in_monitor,
-    GlowFrame, RectF,
+    advance_recording, clip_rect, fade_gain, local_rect, paint_glow, paint_pill, paint_window_flash,
+    rect_center_in_monitor, GlowFrame, PixelBounds, RectF,
 };
 
 /// The WM config sets no_anim rules for namespaces matching ^aqelio-.
@@ -32,6 +32,7 @@ const NAMESPACE: &str = "aqelio-glow";
 /// Daemon poll cadence while something is visible / while fully hidden.
 const POLL_ACTIVE: Duration = Duration::from_millis(33);
 const POLL_IDLE: Duration = Duration::from_millis(80);
+const RECORDING_LIMIT_FLASH_SECS: f32 = 0.7;
 
 /// One layer surface per monitor.
 struct Surf {
@@ -72,6 +73,7 @@ pub struct Overlay {
     hypr: Hypr,
     snap: Snapshot,
     last_phase: Phase,
+    flash_window: Option<ActiveWindow>,
 
     flow_phase: f32,
     voice_level: f32,
@@ -113,6 +115,7 @@ impl Overlay {
             hypr: Hypr::new(),
             snap: Snapshot::hidden(),
             last_phase: Phase::Idle,
+            flash_window: None,
             flow_phase: 0.0,
             voice_level: 0.0,
             last_tick: now,
@@ -130,11 +133,17 @@ impl Overlay {
     /// Timer interval: fast while anything may need redrawing, slow when the
     /// overlay is fully hidden (no CPU burn while idle).
     pub fn poll_interval(&self) -> Duration {
-        if self.snap.active() || self.ctx.is_some() {
+        if self.snap.active() || self.ctx.is_some() || self.recording_limit_alpha() > 0 {
             POLL_ACTIVE
         } else {
             POLL_IDLE
         }
+    }
+
+    fn recording_limit_alpha(&self) -> u8 {
+        let Some(age) = self.snap.recording_limit_warning_age else { return 0 };
+        let remaining = (1.0 - age / RECORDING_LIMIT_FLASH_SECS).clamp(0.0, 1.0);
+        (112.0 * remaining.powi(2)).round() as u8
     }
 
     /// One daemon/hyprctl poll + animation-state update; schedules draw
@@ -142,8 +151,11 @@ impl Overlay {
     pub fn tick(&mut self) -> Duration {
         let now = Instant::now();
         let prev_active = self.snap.active();
+        let was_flashing = self.recording_limit_alpha() > 0;
         self.snap = self.daemon.poll();
         let active = self.snap.active();
+        let flash_alpha = self.recording_limit_alpha();
+        let flash_started = !was_flashing && flash_alpha > 0;
         let phase_changed = self.snap.phase != self.last_phase;
         self.last_phase = self.snap.phase;
 
@@ -177,8 +189,13 @@ impl Overlay {
         }
 
         let show = active || self.fade_start.is_some();
-        if show {
-            self.hypr.refresh(now, phase_changed);
+        if show || flash_started {
+            self.hypr.refresh(now, phase_changed || flash_started);
+        }
+        if flash_started {
+            self.flash_window = self.hypr.win;
+        } else if flash_alpha == 0 {
+            self.flash_window = None;
         }
 
         self.ctx = if active {
@@ -201,17 +218,27 @@ impl Overlay {
             self.update_plans();
         }
         for i in 0..self.surfaces.len() {
+            let flash = self.flash_window.and_then(|win| {
+                let surface = &self.surfaces[i];
+                let rect = local_rect(win.x, win.y, win.w, win.h, self.monitor_position(surface));
+                clip_rect(rect, surface.size).map(|bounds| (bounds, flash_alpha))
+            });
             let surface = &mut self.surfaces[i];
             if self.ctx.is_none() {
                 surface.plan_rect = None;
                 surface.plan_pill = false;
             }
             // Also repaint once when focus moves off a previously drawn surface.
-            if surface.plan_rect.is_some() || surface.plan_pill || surface.displayed {
-                self.draw(i);
+            if flash.is_some() || surface.plan_rect.is_some() || surface.plan_pill || surface.displayed {
+                self.draw(i, flash);
             }
         }
         self.poll_interval()
+    }
+
+    fn monitor_position(&self, surface: &Surf) -> (i32, i32) {
+        self.hypr.monitor_named(surface.name.as_deref())
+            .map_or(surface.info_loc, |monitor| (monitor.x, monitor.y))
     }
 
     /// Decide, per surface, whether (and where) to glow or draw a pill.
@@ -232,10 +259,7 @@ impl Overlay {
             if sw == 0 || sh == 0 {
                 continue; // not configured yet
             }
-            let pos = match self.hypr.monitor_named(self.surfaces[i].name.as_deref()) {
-                Some(m) => (m.x, m.y),
-                None => self.surfaces[i].info_loc,
-            };
+            let pos = self.monitor_position(&self.surfaces[i]);
             // Which monitor has the focused window? Unknown geometry → all.
             let on_this_monitor = win
                 .map(|w| rect_center_in_monitor(w.x, w.y, w.w, w.h, pos, (sw, sh)))
@@ -251,7 +275,7 @@ impl Overlay {
         }
     }
 
-    fn draw(&mut self, idx: usize) {
+    fn draw(&mut self, idx: usize, flash: Option<(PixelBounds, u8)>) {
         let (w, h) = self.surfaces[idx].size;
         if w == 0 || h == 0 {
             return;
@@ -280,7 +304,10 @@ impl Overlay {
         let snap = self.ctx.as_ref().map_or_else(Snapshot::hidden, |ctx| ctx.snap);
 
         let mut drew = false;
-        if let Some((x, y, rw, rh)) = plan_rect {
+        if let Some((bounds, alpha)) = flash {
+            paint_window_flash(&mut canvas[..len], w, bounds, alpha);
+            drew = true;
+        } else if let Some((x, y, rw, rh)) = plan_rect {
             let g = GlowFrame {
                 rect: RectF::new(x, y, rw, rh),
                 flow_phase: self.flow_phase,

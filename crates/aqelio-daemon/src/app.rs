@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,9 @@ use crate::asr::{AsrHandle, AsrSpec};
 use crate::history::{now_ms, Entry, Store};
 use crate::playback::Playback;
 use crate::sounds::{self, Cue};
+
+const MAX_RECORDING_DURATION: Duration = Duration::from_secs(60);
+const RECORDING_WARNING_LEAD: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -57,15 +61,23 @@ struct PipelineJob {
     target: PasteTarget,
 }
 
+struct ActiveRecording {
+    started: Instant,
+    // Dropping the sender wakes the timer when the recording ends early.
+    _deadline: Sender<()>,
+}
+
 struct Session {
-    recording_since: Option<Instant>,
+    recording: Option<ActiveRecording>,
     processing: (Phase, Instant),
     pending: VecDeque<PipelineJob>,
 }
 
 impl Session {
     fn status(&self) -> (Phase, Instant) {
-        self.recording_since.map_or(self.processing, |since| (Phase::Recording, since))
+        self.recording
+            .as_ref()
+            .map_or(self.processing, |recording| (Phase::Recording, recording.started))
     }
 
     fn set_processing(&mut self, phase: Phase) {
@@ -118,7 +130,7 @@ impl App {
             settings: Mutex::new(settings),
             settings_path,
             session: Mutex::new(Session {
-                recording_since: None,
+                recording: None,
                 processing: (Phase::Idle, Instant::now()),
                 pending: VecDeque::new(),
             }),
@@ -161,13 +173,13 @@ impl App {
         Ok(json!({"phase": "recording", "via": via}))
     }
 
-    fn begin_recording(&self, via: &str) -> Result<Instant> {
+    fn begin_recording(self: &Arc<Self>, via: &str) -> Result<Instant> {
         let (g, audio) = {
             let settings = self.settings.lock().unwrap();
             (settings.general.clone(), settings.audio.clone())
         };
         let mut session = self.session.lock().unwrap();
-        if session.recording_since.is_some() {
+        if session.recording.is_some() {
             bail!("already recording");
         }
         {
@@ -179,7 +191,19 @@ impl App {
             recorder.as_ref().unwrap().begin();
         }
         let started = Instant::now();
-        session.recording_since = Some(started);
+        let (deadline, wait) = mpsc::channel();
+        session.recording = Some(ActiveRecording { started, _deadline: deadline });
+        let app = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            let remaining = MAX_RECORDING_DURATION.saturating_sub(started.elapsed());
+            if matches!(wait.recv_timeout(remaining), Err(RecvTimeoutError::Timeout)) {
+                if let Some(app) = app.upgrade() {
+                    if let Err(error) = app.finish_recording("time limit", Some(started), false) {
+                        tracing::debug!("recording limit: {error:#}");
+                    }
+                }
+            }
+        });
         *self.last_error.lock().unwrap() = None;
         self.playback.set(audio.default_playback_behavior);
         if g.enable_sound_effects {
@@ -194,18 +218,24 @@ impl App {
     }
 
     fn finish_recording(self: &Arc<Self>, via: &str, owner: Option<Instant>, discard: bool) -> Result<Value> {
-        let keep_warm = self.settings.lock().unwrap().audio.keep_microphone_ready;
+        let (keep_warm, general) = {
+            let settings = self.settings.lock().unwrap();
+            (settings.audio.keep_microphone_ready, settings.general.clone())
+        };
         let mut session = self.session.lock().unwrap();
+        let timed_out;
         let recording = {
-            let Some(since) = session.recording_since else {
+            let Some(since) = session.recording.as_ref().map(|recording| recording.started) else {
                 bail!("not recording (phase {})", session.status().0.as_str());
             };
             if owner.is_some_and(|started| started != since) {
                 bail!("the hold no longer owns the recording");
             }
             self.playback.set(aqelio_core::config::PlaybackBehavior::KeepPlaying);
-            let short_hold = owner.is_some() && since.elapsed() < Duration::from_millis(HotkeyPolicy::default().tap_ms);
-            session.recording_since = None;
+            let elapsed = since.elapsed();
+            let short_hold = owner.is_some() && elapsed < Duration::from_millis(HotkeyPolicy::default().tap_ms);
+            timed_out = !discard && elapsed >= MAX_RECORDING_DURATION;
+            session.recording = None;
             let mut recorder = self.recorder.lock().unwrap();
             let rec = recorder.as_ref().expect("recorder present while recording");
             if discard || short_hold {
@@ -216,7 +246,14 @@ impl App {
                 tracing::info!("recording cancelled ({via})");
                 return Ok(json!({"phase": session.status().0.as_str(), "cancelled": true}));
             }
-            let recording = rec.end();
+            let mut recording = rec.end();
+            if timed_out {
+                let max_samples = recording.sample_rate as usize * MAX_RECORDING_DURATION.as_secs() as usize;
+                recording.samples.truncate(max_samples);
+                if general.enable_sound_effects {
+                    sounds::play(Cue::TimeLimit, &general.sound_effect_theme, general.sound_effect_volume);
+                }
+            }
             let fault = rec.fault();
             if !keep_warm || fault.is_some() {
                 recorder.take();
@@ -231,10 +268,10 @@ impl App {
         let target = PasteTarget::capture();
         self.enqueue(&mut session, PipelineJob { recording, insert_override: None, replace_ts: None, target });
         drop(session);
-        let g = self.settings.lock().unwrap().general.clone();
-        if g.enable_sound_effects {
-            sounds::play(Cue::Stop, &g.sound_effect_theme, g.sound_effect_volume);
+        if !timed_out && general.enable_sound_effects {
+            sounds::play(Cue::Stop, &general.sound_effect_theme, general.sound_effect_volume);
         }
+        let via = if timed_out { "time limit" } else { via };
         tracing::info!("recording stopped ({via}), {samples} samples captured");
         Ok(json!({"phase": "transcribing"}))
     }
@@ -973,14 +1010,21 @@ impl App {
 
     fn glow_state(&self) -> Value {
         let (phase, since) = self.session.lock().unwrap().status();
+        let elapsed = if phase == Phase::Idle { Duration::ZERO } else { since.elapsed() };
+        let recording_limit_warning_age = if phase == Phase::Recording {
+            elapsed.checked_sub(MAX_RECORDING_DURATION - RECORDING_WARNING_LEAD)
+        } else {
+            None
+        };
         let settings = self.settings.lock().unwrap();
         let rms = self.recorder.lock().unwrap().as_ref().map(|r| r.rms()).unwrap_or(0.0);
         json!({
             "phase": phase.as_str(),
-            "seconds": if phase == Phase::Idle { 0.0 } else { since.elapsed().as_secs_f64() },
+            "seconds": elapsed.as_secs_f64(),
             "rms": rms,
             "show": settings.general.show_recording_indicator,
             "style": settings.general.recording_indicator_style,
+            "recordingLimitWarningAge": recording_limit_warning_age.map(|age| age.as_secs_f32()),
         })
     }
 }

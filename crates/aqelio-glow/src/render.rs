@@ -259,6 +259,20 @@ fn put(canvas: &mut [u8], width: usize, x: usize, y: usize, argb: u32) {
     canvas[i..i + 4].copy_from_slice(&argb.to_ne_bytes());
 }
 
+pub fn paint_window_flash(canvas: &mut [u8], width: u32, bounds: PixelBounds, alpha: u8) {
+    canvas.fill(0);
+    let (xs, ys) = bounds;
+    let red = u32::from(alpha);
+    let pixel = ((red << 24) | (red << 16)).to_ne_bytes();
+    for y in ys {
+        let row_start = y * width as usize;
+        let row = &mut canvas[(row_start + xs.start) * 4..(row_start + xs.end) * 4];
+        for dest in row.chunks_exact_mut(4) {
+            dest.copy_from_slice(&pixel);
+        }
+    }
+}
+
 /// Paint the glow into a cleared-then-drawn `w*h` ARGB canvas (4 bytes/px,
 /// native-endian u32 — ARGB8888 on little-endian machines).
 ///
@@ -464,6 +478,18 @@ pub fn local_rect(x: i32, y: i32, w: u32, h: u32, mon_pos: (i32, i32)) -> (i32, 
     (x - mon_pos.0, y - mon_pos.1, w, h)
 }
 
+pub type PixelBounds = (std::ops::Range<usize>, std::ops::Range<usize>);
+
+/// Intersect a surface-local rectangle with the surface's pixel bounds.
+pub fn clip_rect((x, y, w, h): (i32, i32, u32, u32), size: (u32, u32)) -> Option<PixelBounds> {
+    let left = i64::from(x).max(0);
+    let top = i64::from(y).max(0);
+    let right = (i64::from(x) + i64::from(w)).min(i64::from(size.0));
+    let bottom = (i64::from(y) + i64::from(h)).min(i64::from(size.1));
+    (left < right && top < bottom)
+        .then(|| (left as usize..right as usize, top as usize..bottom as usize))
+}
+
 /// True when the center of rectangle `(x, y, w, h)` lies inside the monitor
 /// occupying `[pos.0, pos.0 + size.0) x [pos.1, pos.1 + size.1)` (global coords).
 pub fn rect_center_in_monitor(
@@ -665,6 +691,20 @@ mod tests {
         assert!(rect_center_in_monitor(-40, 0, 400, 300, (0, 0), (1920, 1080)));
         assert!(!rect_center_in_monitor(2500, 0, 400, 300, (0, 0), (1920, 1080)));
         assert!(rect_center_in_monitor(2500, 0, 400, 300, (1920, 0), (1920, 1080)));
+    }
+
+    #[test]
+    fn window_flash_only_colors_the_visible_window_rectangle() {
+        let size = (4, 3);
+        let bounds = clip_rect((-1, 1, 3, 4), size).unwrap();
+        let mut canvas = vec![0xFF; 4 * 3 * 4];
+        paint_window_flash(&mut canvas, size.0, bounds, 112);
+        let pixels: Vec<_> = canvas.chunks_exact(4)
+            .map(|pixel| u32::from_ne_bytes(pixel.try_into().unwrap()))
+            .collect();
+        let red = 0x7070_0000;
+        assert_eq!(pixels, [0, 0, 0, 0, red, red, 0, 0, red, red, 0, 0]);
+        assert!(clip_rect((4, 1, 3, 1), size).is_none());
     }
 
     #[test]
